@@ -52,7 +52,18 @@ CMD = {
     # CPromoteUnitLeaderCommand: +0x28 leader {4713,id}. Execute 0x13FD0F0 turns a general
     # (CArmyLeader+0xE7C == 1) into a field marshal; costs command power.
     "promote": dict(factory=0x13FB150, size=0x30, vt=0x2A2DDA0, isvalid=0x1400CA0),
+    # CSetOrderGroupExecutionTypeCommand (2026-11-27): +0x28 group {T_GROUP,id}, +0x30 u32 mode,
+    # written to group +0x1A4 (0 careful, 1 balanced, 2 rush; UI texts PLAN_EXECUTE_*); on an
+    # army group (+0x39) also to each army (+0x230). The user's 26-day demo used rush; plans
+    # the commander created stayed balanced (40 days for the same deployment).
+    "execution_type": dict(factory=0x18D0D40, size=0x38, vt=0x2A84320, isvalid=0x18DE360),
+    # CSetOrderGroupCohesionTypeCommand: same layout, written to group +0x1A8
+    # (0 loose, 1 balanced, 2 strict, 3 immobile; UI texts PLAN_COHESION_*). The user's groups
+    # were balanced, groups the commander created stayed loose.
+    "cohesion_type": dict(factory=0x18D0CE0, size=0x38, vt=0x2A843E0, isvalid=0x18DE360),
 }
+EXECUTION_TYPES = {"careful": 0, "balanced": 1, "rush": 2}
+COHESION_TYPES = {"loose": 0, "balanced": 1, "strict": 2, "immobile": 3}
 
 
 def promote(leader_id: int, live=True) -> dict:
@@ -148,7 +159,11 @@ class Reader:
             for ip in self.arr(gp + off, 256):
                 if _ptr(ip):
                     plans.append(dict(self.instance(ip), slot=hex(off)))
+        mode = self.u32(gp + 0x1A4)  # plan execution type (CSetOrderGroupExecutionTypeCommand)
         row = {"id": gid, "handle_type": t, "class": self.cls(gp), "name": self.string(gp + 0x160),
+               "execution_type": {0: "careful", 1: "balanced", 2: "rush"}.get(mode, mode),
+               "cohesion_type": {0: "loose", 1: "balanced", 2: "strict", 3: "immobile"}.get(
+                   self.u32(gp + 0x1A8), self.u32(gp + 0x1A8)),
                "leader_id": self.handle(lp)[1] if _ptr(lp) else None,
                "unit_ids": members, "plans": plans}
         if row["class"] == ".?AVCArmyGroup@@":
@@ -416,3 +431,16 @@ if __name__ == "__main__":
               "armies", len(t["armies"]), "army_groups", len(t["army_groups"]), "theater_groups", t["theater_groups"])
     print("leaders", len(snap["leaders"]), "assigned", [l for l in snap["leaders"] if l["assigned_group"]][:5])
     print(json.dumps(snap["leaders"][:3], ensure_ascii=True))
+
+
+def set_execution_type(group_id: int, mode: str, live=True) -> dict:
+    """Plan execution mode of an army or army group: careful / balanced / rush."""
+    return post("execution_type", [(0x28, struct.pack("<II", T_GROUP, group_id)),
+                                   (0x30, struct.pack("<I", EXECUTION_TYPES[mode]))], [], live)
+
+
+
+def set_cohesion_type(group_id: int, mode: str, live=True) -> dict:
+    """Plan cohesion of an army or army group: loose / balanced / strict / immobile."""
+    return post("cohesion_type", [(0x28, struct.pack("<II", T_GROUP, group_id)),
+                                  (0x30, struct.pack("<I", COHESION_TYPES[mode]))], [], live)

@@ -28,7 +28,7 @@ if str(HERE) not in sys.path:
 import commander_view as cv  # noqa: E402
 
 TYPES = ("front_line", "offensive_line", "delete_offensive_line", "execute", "create_army",
-         "create_army_group", "appoint", "promote", "air_attach", "air_mission", "learn_trait")
+         "create_army_group", "appoint", "promote", "air_attach", "air_mission", "learn_trait", "execution_type")
 AIR_MISSIONS = ("air_superiority", "cas")  # the two missions for supporting the land war
 MAX_PER_TICK = 12
 ARMY_MAX = 24
@@ -204,6 +204,7 @@ def view(doc: dict, session=None) -> dict:
             fronts = _fronts_of(a)
             lead = leader_info.get(a["leader_id"], {})
             armies.append({"army_id": a["id"], "name": a["name"], "army_group_id": a.get("army_group_id"),
+                           "execution_type": a.get("execution_type"),
                            "leader": lead.get("name") or a["leader_id"], "leader_id": a["leader_id"],
                            "leader_skill": lead.get("skill"),
                            "leader_rank": rank_of(a["leader_id"]),
@@ -238,6 +239,7 @@ def view(doc: dict, session=None) -> dict:
             # an army group can hold its own front and offensive line for all its armies (the
             # user's 27-day demonstration, 2026-11-27: one group plan, one deep line)
             groups.append({"army_group_id": g["id"], "army_id": g["id"], "is_army_group": True,
+                           "execution_type": g.get("execution_type"),
                            "name": g["name"], "army_ids": g.get("army_ids"),
                            "leader": lead.get("name") or g["leader_id"], "leader_id": g["leader_id"],
                            "leader_rank": rank_of(g["leader_id"]),
@@ -529,6 +531,12 @@ def validate(order: dict, doc: dict, pview: dict) -> str | None:
                 return f"这些联队不能支援集团军（运输机、海军轰炸机或正在训练）：{cannot[:6]}"
         if t == "air_mission" and order.get("mission") not in AIR_MISSIONS:
             return "mission 只能是 air_superiority（制空）或 cas（近距离空中支援）"
+        return None
+    if t == "execution_type":
+        if order.get("army_id") not in formations(pview):
+            return "集团军或集团军群不存在"
+        if order.get("mode") not in ("careful", "balanced", "rush"):
+            return "mode 只能是 careful（谨慎）、balanced（平衡）或 rush（猛攻）"
         return None
     if t == "learn_trait":
         row = next((c for c in pview.get("commanders", []) if c.get("leader_id") == order.get("leader_id")), None)
@@ -858,6 +866,13 @@ def apply(order: dict, pview: dict, live: bool = True) -> dict:
             if t == "air_mission" and not any(order["mission"] in (now.get(i) or {}).get("missions", [])
                                               for i in order["wing_ids"]):
                 res.update(ok=False, stop="任务没有在任何联队上生效")
+        return res
+    if t == "execution_type":
+        res = orbat.set_execution_type(order["army_id"], order["mode"], live)
+        if res.get("ok") and live:
+            now = next((g.get("execution_type") for g in groups_all() if g["id"] == order["army_id"]), None)
+            if now != order["mode"]:
+                res.update(ok=False, stop=f"执行模式没有改成 {order['mode']}（现在是 {now}）")
         return res
     if t == "learn_trait":
         import leader_traits as ltr

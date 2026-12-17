@@ -103,6 +103,22 @@ def deploy():
     for lid, names in TRAITS.items():
         for n in names:
             print("trait", lid, n, ltr.learn(lid, n).get("ok"))
+    coh = os.environ.get("REPLAY_COHESION")  # e.g. "balanced": the user's plan cohesion
+    if coh:
+        print("cohesion", coh, orbat.set_cohesion_type(mg, coh).get("ok"))
+        for a in user_armies:
+            if a["plans"]:
+                print("cohesion army", coh, orbat.set_cohesion_type(new_id[a["army_id"]], coh).get("ok"))
+    mode = os.environ.get("REPLAY_EXEC_MODE")  # e.g. "rush": the user's plan execution type
+    if mode:
+        print("execution type", mode, orbat.set_execution_type(mg, mode).get("ok"))
+        for a in user_armies:
+            if a["plans"]:
+                print("execution type army", mode, orbat.set_execution_type(new_id[a["army_id"]], mode).get("ok"))
+        print("now", [(g["id"], g.get("execution_type"), g.get("cohesion_type")) for th in orbat.snapshot()["theatres"]
+                      for g in th["army_groups"] + th["armies"]])
+    if os.environ.get("REPLAY_NO_EXEC") == "1":
+        return
     # execute: the main group (with its armies) and the army with its own plan
     print("exec main", orbat.execute(mg, 0, True, flag_35=1).get("ok"))
     for a in user_armies:
