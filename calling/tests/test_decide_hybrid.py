@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Offline tests for decide_hybrid with a fake model and a fake world, on two saved captures of
+the 1939 campaign (research/rules_fixtures): the opening (08-14) and a stalled middle (09-11).
+No network, no game."""
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / "calling"), str(ROOT / "scripts")]
+
+import decide_hybrid as dh  # noqa: E402
+import decide_v0  # noqa: E402
+import doctrine  # noqa: E402
+
+FIX = ROOT / "research" / "rules_fixtures"
+
+
+class FakeWorld:
+    """Controllers of the enemy's key targets and border provinces as captured; enemy army sizes
+    as read live on 2026-12-17 (records/claude_c14)."""
+
+    def __init__(self, doc):
+        ext = doc["_ext"]
+        self.c = {k["province_id"]: k["owner"] for k in ext["topology"].get("key_targets", [])}
+        for e in ext["enemy_border"]:
+            self.c[e["province_id"]] = e["controller"]["tag"]
+
+    def controller_tag(self, pid):
+        return self.c.get(pid)
+
+    def division_count(self, tag):
+        return {"POL": 64, "FRA": 115}.get(tag)
+
+    def capital(self, tag):
+        return None
+
+
+def load(name):
+    doc = decide_v0.load_input(FIX / f"{name}_capture.json", None, True)
+    pview = json.loads((FIX / f"{name}_llm.json").read_text(encoding="utf-8"))["digest"]["order_of_battle"]
+    return doc, pview
+
+
+class Hybrid(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        saved = doctrine.STATE_FILE
+        doctrine.STATE_FILE = Path(self.tmp.name) / "state.json"
+        self.addCleanup(setattr, doctrine, "STATE_FILE", saved)
+        self.calls = []
+
+    def run_beat(self, name, answer):
+        doc, pview = load(name)
+        state = doctrine.load_state(doc)
+
+        def ask(situation, questions):
+            self.calls.append(questions)
+            return {"reply": answer(questions) if callable(answer) else answer}
+        rec = dh.decide_core(doc, pview, FakeWorld(doc), {}, state, ask, [])
+        return doc, state, rec
+
+    def test_opening_is_rules_only(self):
+        _, _, rec = self.run_beat("start_0814", None)
+        self.assertEqual(self.calls, [])
+        kinds = [o["type"] for o in rec["plan_orders"]]
+        self.assertIn("create_army", kinds)
+        self.assertIn("create_army_group", kinds)
+        self.assertIn("execute", kinds)
+
+    def test_no_answer_means_rule_defaults(self):
+        _, _, rec = self.run_beat("mid_0911", "这不是 JSON")
+        self.assertTrue(rec["questions"])
+        self.assertTrue(all(c["source"] == "default" and c["option"] == 0 for c in rec["choices"]))
+        # same plan orders as the rule commander alone
+        doc, pview = load("mid_0911")
+        doctrine.STATE_FILE.unlink(missing_ok=True)
+        rules = doctrine.decide(doc, pview, FakeWorld(doc), {}, state=doctrine.load_state(doc))
+        self.assertEqual(rec["plan_orders"], rules["plan_orders"])
+        self.assertEqual(rec["unit_rows"], [])
+
+    def test_bad_option_falls_back(self):
+        _, _, rec = self.run_beat("mid_0911", lambda qs: {"choices": [{"event_id": qs[0]["id"], "option": 99}]})
+        self.assertEqual(rec["choices"][0]["source"], "default")
+        self.assertIn("99", rec["choices"][0]["reason"])
+
+    def test_retarget_choice_moves_the_arrow(self):
+        def answer(qs):
+            q = qs[0]
+            opt = next(o for o in q["options"] if o["effect"]["kind"] == "retarget")
+            self.chosen = opt["effect"]["target"]
+            return {"choices": [{"event_id": q["id"], "option": opt["id"], "reason": "测试"}]}
+        _, state, rec = self.run_beat("mid_0911", answer)
+        lines = [o for o in rec["plan_orders"] if o["type"] == "offensive_line"]
+        self.assertIn([self.chosen], [o["path"] for o in lines])
+        self.assertTrue(any("总司令" in o["reason"] for o in lines))
+        self.assertEqual(state.get("force_target"), {})  # consumed by the doctrine
+
+    def test_assault_block_holds_the_arrow_and_attacks(self):
+        def answer(qs):
+            q = qs[0]
+            opt = next(o for o in q["options"] if o["effect"]["kind"] == "assault_block")
+            return {"choices": [{"event_id": q["id"], "option": opt["id"], "reason": "测试"}]}
+        doc, state, rec = self.run_beat("mid_0911", answer)
+        first = self.calls[0][0]
+        leader = first["id"].split(":")[1]
+        self.assertTrue(state["assaults"])
+        target = state["assaults"][0]["target"]
+        self.assertIsInstance(target, int)
+        self.assertTrue(rec["unit_rows"] or rec["assault_report"])
+        # the doctrine does not drop this formation's stalled arrow in the same beat
+        name = next(f["name"] for f in doctrine.formation_table(doc, load("mid_0911")[1], state).values()
+                    if str(f.get("leader_id")) == leader)
+        retargets = [e for e in state["events"] if e.get("kind") == "retarget" and e.get("formation") == name]
+        self.assertEqual(retargets, [])
+
+    def test_questions_not_repeated_within_cooldown(self):
+        doc, pview = load("mid_0911")
+        state = doctrine.load_state(doc)
+        asked = []
+
+        def ask(situation, questions):
+            asked.append([q["id"] for q in questions])
+            return {"reply": {"choices": []}}
+        dh.decide_core(doc, pview, FakeWorld(doc), {}, state, ask, [])
+        dh.decide_core(doc, pview, FakeWorld(doc), {}, state, ask, [])
+        self.assertEqual(len(asked), 1)
+
+    def test_read_choices(self):
+        qs = [{"id": "a", "options": [{"id": 0}, {"id": 1}], "default": 0},
+              {"id": "b", "options": [{"id": 0}, {"id": 1}, {"id": 2}], "default": 0}]
+        rows = dh.read_choices(qs, {"choices": [{"event_id": "b", "option": 2, "reason": "x"},
+                                                {"event_id": "a", "option": "1"}]})
+        self.assertEqual([(r["option"], r["source"]) for r in rows], [(0, "default"), (2, "model")])
+        self.assertEqual([r["option"] for r in dh.read_choices(qs, None)], [0, 0])
+
+    def test_prompt_is_generic(self):
+        text = dh.PROMPT_FILE.read_text(encoding="utf-8")
+        for word in ("波兰", "德国", "法国", "POL", "GER", "FRA"):
+            self.assertNotIn(word, text)
+
+
+if __name__ == "__main__":
+    unittest.main()

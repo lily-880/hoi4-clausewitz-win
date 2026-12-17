@@ -87,7 +87,7 @@ def detect(doc: dict, pview: dict, world, state: dict, paths: dict) -> list[dict
                                  "effect": {"kind": "retarget", "formation": doctrine._target_key(f), "target": c["target"]}})
                 opts.append({"id": len(opts), "text": f"不改目标，调 {ASSAULT_SIZES[1]} 个师集中进攻挡在路上的敌方省份",
                              "effect": {"kind": "assault_block", "formation": f["id"], "line_target": l["path"][-1],
-                                        "divisions": ASSAULT_SIZES[1], "hours": 72}})
+                                        "enemy": f["enemy"], "divisions": ASSAULT_SIZES[1], "hours": 72}})
                 events.append({"id": key, "kind": "进攻停滞",
                                "text": f"{f['name']} 的进攻线（目标 {l['path'][-1]}）已 {days} 天没有推进，离目标还有 {l.get('provinces_to_target')} 个省",
                                "facts": {"formation": f["name"], "divisions": len(f["unit_ids"]), "use": _use(pview, f["id"]),
