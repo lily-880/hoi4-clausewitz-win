@@ -779,8 +779,10 @@ def apply(order: dict, pview: dict, live: bool = True) -> dict:
                            units_of.get(order["army_id"], []), live, remember=order.get("remember", True))
     if t == "offensive_line":
         a = armies[order["army_id"]]
-        front = max(a["fronts"], key=lambda f: f["front_provinces"])
-        if order.get("front_plan_id") is not None:  # a given segment of a split front
+        # the front that holds the divisions (a split front's biggest piece can be empty)
+        front = max(a["fronts"], key=lambda f: (f.get("divisions_on_plan") or 0, f["front_provinces"]))
+        segment = order.get("front_plan_id") is not None
+        if segment:  # a given segment of a split front
             front = next((f for f in a["fronts"] if f["plan_id"] == order["front_plan_id"]), front)
 
         def line_ids():
@@ -818,8 +820,14 @@ def apply(order: dict, pview: dict, live: bool = True) -> dict:
         if not chain:
             return {"ok": False, "stop": "该集团军前线对面没有可用的起点（可能都已被别的集团军的进攻线占用），"
                                          "或无法沿相邻的敌方省份连到目标；调整前线范围或换目标"}
+        # the divisions handed to a line move onto the front plan it hangs on: handing a two-province
+        # segment the whole army group's divisions put all 104 of them there (rules run 2, 1939-09-01,
+        # the main front was left empty). Hand a line only the divisions already on its front.
+        on_front = list((root or {}).get("member_ids") or [])
+        if segment and not on_front:
+            return {"ok": False, "stop": "这段前线上没有师，不画箭头"}
         res = orbat.offensive_line(order["army_id"], front["plan_id"], chain,
-                                   units_of.get(order["army_id"], []), live)
+                                   on_front or units_of.get(order["army_id"], []), live)
         res["chain"] = chain
         if res.get("ok") and live and not (line_ids() - before):  # posted, but the engine dropped it
             res.update(ok=False, stop="游戏没有接受这条进攻线（起点可能已被攻占，或路径不全在敌境内）")

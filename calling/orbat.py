@@ -137,6 +137,9 @@ class Reader:
                "seed": list(struct.unpack("<II", self.p.read(ip + 0x258, 8))),
                "members": len(self.arr(ip + 0x210)), "class": self.cls(ip),
                "flag_299": self.p.read(ip + 0x299, 1)[0]}
+        # +0x210: member interfaces; the division (CArmy) is at ptr - 0xB8, its id at +0x1C
+        # (read on a running game 2026-12-17: all 104 members of a plan resolved to known divisions)
+        row["member_ids"] = [self.u32(m - 0xB8 + 0x1C) for m in self.arr(ip + 0x210) if _ptr(m)]
         # +0x1F8: the type-1 instances built with each front segment; the divisions hang on THESE.
         # Executing only the root (+0x248) leaves them at 0 and nobody attacks (exam 3, 2026-11-25).
         subs = [c for c in self.arr(ip + 0x1F8, 64) if _ptr(c)]

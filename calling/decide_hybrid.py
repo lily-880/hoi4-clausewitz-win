@@ -11,7 +11,8 @@ Per beat:
   3. the model answers them all in one call (fixed JSON format, hybrid_prompt.md);
   4. each choice becomes a change of the rule state (force_target, mode_override, air.force,
      an assault, a stronger retake) and the doctrine carries it out with this beat's plan orders;
-  5. per-division orders only for an assault the model chose and to retake home provinces.
+  5. per-division orders only for an assault the model chose, to retake home provinces and to
+     walk into empty enemy cities next to us.
 
 Every beat is logged to research/claude_live/hybrid/hybrid_<time>.json.
 """
@@ -31,6 +32,7 @@ if str(HERE.parent / "scripts") not in sys.path:
     sys.path.insert(0, str(HERE.parent / "scripts"))
 
 import decide_rules  # noqa: E402
+import grab  # noqa: E402
 import doctrine  # noqa: E402
 import events as ev  # noqa: E402
 import generalissimo_output as contract  # noqa: E402
@@ -206,7 +208,8 @@ def _active(rows: list[dict], now: datetime | None) -> list[dict]:
 
 def unit_orders(doc: dict, state: dict, world, now: datetime | None, lost: list[int]) -> tuple[list[dict], list[dict]]:
     """Per-division orders of this beat in decide_llm's row format: retake lost home provinces
-    (the player's hard rule) first, then the assaults the commander chose. Returns (rows, report)."""
+    (the player's hard rule) first, then the assaults the commander chose, then empty enemy
+    cities next to us (grab.py). Returns (rows, report)."""
     import decide_llm as dl
     busy: set = set()
     rows: list[dict] = []
@@ -230,6 +233,7 @@ def unit_orders(doc: dict, state: dict, world, now: datetime | None, lost: list[
                                               "reason": "总司令选择"} for a in live], busy)
         rows += more
         report += rep
+    rows += grab.grab_orders(doc, state, busy)  # empty enemy cities next to us
     return rows, report
 
 
@@ -319,11 +323,12 @@ def decide(input_doc: dict) -> dict:
         out["intents"].append({"intent_id": "hybrid-units", "kind": "custom",
                                "subject": {"unit_ids": sorted({o["subject"]["unit_ids"][0] for o in orders})},
                                "expands_to_order_seqs": [o["order_seq"] for o in orders],
-                               "notes": "夺回本土和总司令选择的集中进攻"})
+                               "notes": "夺回本土、总司令选择的集中进攻、占领无人防守的胜利点"})
     out["brief"] = {"summary": _summary(rec, orders),
                     "risks": [str(n)[:200] for n in rec["notes"] if isinstance(n, dict) and ("warning" in n or "hold" in n)]}
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     log = {"at": datetime.now().isoformat(timespec="seconds"), "game": meta.get("game_time"), "reset_tables": reset,
+           "fronts": decide_rules.fronts_summary(pview),
            "lost_home": lost, "unit_orders": orders, "dropped": dropped,
            "state": {k: v for k, v in state.items() if k != "events"}, **rec}
     (LOG_DIR / f"hybrid_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json").write_text(

@@ -25,6 +25,7 @@ if str(HERE.parent / "scripts") not in sys.path:
 import commander_view as cv  # noqa: E402
 import doctrine  # noqa: E402
 import generalissimo_output as contract  # noqa: E402
+import grab  # noqa: E402
 import plan_orders as po  # noqa: E402
 
 LOG_DIR = HERE.parent / "research" / "claude_live" / "rules"
@@ -55,6 +56,18 @@ def plan_paths(session) -> dict[int, dict[int, list[int]]]:
     for th in orbat.snapshot(session)["theatres"]:
         for g in th["armies"] + th["army_groups"]:
             out[g["id"]] = {p["plan_id"]: p["path"] for p in g["plans"] if p.get("path")}
+    return out
+
+
+def fronts_summary(pview: dict) -> list[dict]:
+    """Each formation's fronts as the beat began: plan, executing, size, arrow targets (for the log)."""
+    out = []
+    for row in list(pview.get("army_groups") or []) + list(pview.get("armies") or []):
+        out.append({"id": row.get("army_id"), "name": row.get("name"),
+                    "fronts": [{"plan": x.get("plan_id"), "exec": x.get("executing"),
+                                "provinces": x.get("front_provinces"), "divisions": x.get("divisions_on_plan"),
+                                "lines": [(l.get("path") or [None])[-1] for l in x.get("offensive_lines") or []]}
+                               for x in row.get("fronts") or []]})
     return out
 
 
@@ -113,12 +126,14 @@ def decide(input_doc: dict, hook=None, log_dir: Path = LOG_DIR, tag: str = "规�
     raw, hook_rec = hook(input_doc, pview, world, paths, state, busy) if hook else ([], None)
     res = doctrine.decide(input_doc, pview, world, paths, state=state)
     state.pop("new_run", None)
-    doctrine.save_state(res["state"])
-    input_doc["_plan_orders"] = {"orders": res["plan_orders"], "view": pview}
-    # per-division orders: the commander's assaults, and retaking home provinces the enemy holds
+    # per-division orders: the commander's assaults, retaking home provinces the enemy holds, and
+    # walking into empty enemy cities next to us
     import decide_llm as dl
     lost = dl.home_lost(input_doc)
     raw = list(raw) + (retake_orders(input_doc, lost[:4], busy) if lost else [])
+    raw += grab.grab_orders(input_doc, res["state"], busy)
+    doctrine.save_state(res["state"])
+    input_doc["_plan_orders"] = {"orders": res["plan_orders"], "view": pview}
     seq = 0
     dropped = []
     for r in raw:
@@ -136,7 +151,7 @@ def decide(input_doc: dict, hook=None, log_dir: Path = LOG_DIR, tag: str = "规�
         out["intents"].append({"intent_id": "division-orders", "kind": "custom",
                                "subject": {"unit_ids": sorted({o["subject"]["unit_ids"][0] for o in out["orders"]})},
                                "expands_to_order_seqs": [o["order_seq"] for o in out["orders"]],
-                               "notes": f"{tag}：集中进攻或夺回被占的本土省份 {lost[:4]}"})
+                               "notes": f"{tag}：集中进攻、夺回被占的本土省份 {lost[:4]}、占领无人防守的胜利点"})
     kinds = {}
     for o in res["plan_orders"]:
         kinds[o["type"]] = kinds.get(o["type"], 0) + 1
@@ -144,15 +159,8 @@ def decide(input_doc: dict, hook=None, log_dir: Path = LOG_DIR, tag: str = "规�
                                + (f"；总司令回答了 {len(hook_rec.get('choices') or {})} 个事件" if hook_rec else ""),
                     "risks": [str(n)[:200] for n in res["notes"] if isinstance(n, dict) and ("warning" in n or "hold" in n)]}
     log_dir.mkdir(parents=True, exist_ok=True)
-    fronts = []
-    for row in list(pview.get("army_groups") or []) + list(pview.get("armies") or []):
-        fronts.append({"id": row.get("army_id"), "name": row.get("name"),
-                       "fronts": [{"plan": x.get("plan_id"), "exec": x.get("executing"),
-                                   "provinces": x.get("front_provinces"), "divisions": x.get("divisions_on_plan"),
-                                   "lines": [(l.get("path") or [None])[-1] for l in x.get("offensive_lines") or []]}
-                                  for x in row.get("fronts") or []]})
     rec = {"at": datetime.now().isoformat(timespec="seconds"), "game": meta.get("game_time"),
-           "fronts": fronts, "commander": hook_rec,
+           "fronts": fronts_summary(pview), "commander": hook_rec,
            "reset_tables": reset, "plan_orders": res["plan_orders"], "notes": res["notes"],
            "unit_orders": out["orders"], "dropped": dropped, "lost_home": lost,
            "state": {k: v for k, v in res["state"].items() if k != "events"},
