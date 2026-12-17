@@ -39,6 +39,9 @@ CAMPAIGN_STALL_GAIN = 2.0    # progress rose less than this many points over tha
                              # run 1, 2026-12-17: redrawing a deep arrow after 10 days without line
                              # progress, while the campaign was moving, turned it into a frontal
                              # attack on the capital and the run stalled; the arrows are now kept)
+OPENING_GRACE_DAYS = 10      # no stall is declared in the first days of a war: the opening
+                             # offensive needs about a week to break through (rules run 2: the
+                             # first 5 days of the war gave 0.5 points and a stall was declared)
 MAX_LINES = 3                # arrows per formation at most
 MOPUP_COOLDOWN_H = 96        # one added arrow per formation at most this often
 
@@ -332,6 +335,8 @@ def routine(doc: dict, pview: dict, world, state: dict, paths: dict, notes: list
     notes.append({"campaign": camps})
     aimed = {l["path"][-1] for f in table.values() for x in f["fronts"]
              for l in x.get("offensive_lines", []) if l.get("path")}
+    # targets the commander chose this beat (hybrid) are not given to another formation as well
+    aimed |= set((state.get("force_add") or {}).values()) | set((state.get("force_target") or {}).values())
     for f in table.values():
         if not f["unit_ids"] or not plan_holder(f, table):
             continue
@@ -460,6 +465,8 @@ def campaign_progress(state: dict, enemy: str, now: datetime | None) -> dict:
     h = (state.get("progress") or {}).get(enemy) or []
     if now is None or not h:
         return {"stalled": False, "why": "没有进度记录"}
+    if (now - datetime.fromisoformat(h[0][0])).days < OPENING_GRACE_DAYS:
+        return {"stalled": False, "why": f"开战不满 {OPENING_GRACE_DAYS} 天", "now": h[-1][1]}
     cutoff = now - timedelta(days=CAMPAIGN_STALL_DAYS)
     old = [pct for t, pct in h if datetime.fromisoformat(t) <= cutoff]
     if not old:
@@ -534,8 +541,8 @@ def _offensive_upkeep(doc, f, world, state, paths, notes, now, ratio: dict, camp
             aimed.add(tgt["target"])
             if tgt["target"] != cur.get("target"):
                 state["targets"][key] = dict(cur, target=tgt["target"], enemy=f["enemy"], set=state["last"], how=tgt["how"])
-                state["events"].append({"at": state["last"], "kind": "retarget", "formation": f["name"],
-                                        "target": tgt["target"], "why": why})
+                state["events"].append({"at": state["last"], "kind": "retarget" if lost else "new_line",
+                                        "formation": f["name"], "target": tgt["target"], "why": why})
             need_exec = True
     elif camp.get("stalled") and _hours_between(cur.get("mopup"), now) >= MOPUP_COOLDOWN_H:
         cands = _vp_targets(doc, world, f["enemy"], _front_of(doc, f, paths) or [], exclude=aimed, n=1)

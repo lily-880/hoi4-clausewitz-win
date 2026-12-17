@@ -7,9 +7,10 @@ Effects (applied by decide_hybrid, then carried out by the doctrine or as divisi
   {"kind": "keep"}
   {"kind": "add_line", "formation": "leader:<id>", "target": pid}       one more arrow
   {"kind": "retarget", "formation": "leader:<id>", "target": pid}       replace the arrows
-  {"kind": "assault", "target": pid, "divisions": n}                    concentrated attack
-  {"kind": "assault_toward", "target": pid, "divisions": n}             ... on the enemy border
-                                                                        province nearest to pid
+  {"kind": "assault", "target": pid, "divisions": n, "hours": h}        concentrated attack
+  {"kind": "assault_block", "formation": id, "line_target": pid, "enemy": tag, "divisions": n,
+   "hours": h}                                                          ... on the enemy province
+                                                                        in the way toward pid
   {"kind": "retake", "divisions": n}                                    per lost home province
   {"kind": "mode", "formation": "leader:<id>", "mode": "rush|balanced|careful"}
   {"kind": "air", "leader_id": id}                                      air force to this army
@@ -102,7 +103,9 @@ def detect(doc: dict, pview: dict, world, state: dict, paths: dict) -> list[dict
         # 1. the campaign slows down: earlier than the rules' own stall (5 days / 2 points)
         h = (state.get("progress") or {}).get(enemy) or []
         old = [p for t, p in h if now and (now - datetime.fromisoformat(t)).days >= EARLY_STALL_DAYS]
-        if old and h[-1][1] - old[-1] < EARLY_STALL_GAIN and _cool(state, f"slow:{enemy}", now):
+        opened = bool(h) and now is not None and \
+            (now - datetime.fromisoformat(h[0][0])).days >= doctrine.OPENING_GRACE_DAYS
+        if opened and old and h[-1][1] - old[-1] < EARLY_STALL_GAIN and _cool(state, f"slow:{enemy}", now):
             gain = round(h[-1][1] - old[-1], 1)
             cands = doctrine._vp_targets(doc, world, enemy, front, exclude=aimed, n=2)
             opts = [{"id": 0, "text": "维持现有箭头（规则默认：5 天进度不足 2 点时自动加一支箭头打剩下最划算的胜利点）",
@@ -114,7 +117,8 @@ def detect(doc: dict, pview: dict, world, state: dict, paths: dict) -> list[dict
                 opts.append({"id": len(opts), "text": f"{main['name']} 删掉现有箭头，全部改打 {_vp_text(c)}",
                              "effect": {"kind": "retarget", "formation": mkey, "target": c["province_id"]}})
                 opts.append({"id": len(opts), "text": f"另调 {ASSAULT_SIZES[1]} 个师，集中进攻通往 {c['province_id']} 的方向上挡路的敌方省份",
-                             "effect": {"kind": "assault_toward", "target": c["province_id"], "divisions": ASSAULT_SIZES[1]}})
+                             "effect": {"kind": "assault_block", "formation": main["id"], "line_target": c["province_id"],
+                                        "enemy": enemy, "divisions": ASSAULT_SIZES[1], "hours": 72}})
             events.append({"id": f"slow:{enemy}", "kind": "攻势放缓",
                            "text": f"对 {enemy} 的投降进度 {EARLY_STALL_DAYS} 天只涨了 {gain} 点（现在 {h[-1][1]}%）",
                            "facts": {"主力": main["name"], "现有箭头": _lines(main), "主力各师状态": _use(pview, main["id"])},
@@ -129,8 +133,8 @@ def detect(doc: dict, pview: dict, world, state: dict, paths: dict) -> list[dict
                 opts.append({"id": len(opts), "text": f"{main['name']} 加一支箭头，从缺口方向打 {_vp_text(c)}",
                              "effect": {"kind": "add_line", "formation": mkey, "target": c["province_id"]}})
             opts.append({"id": len(opts), "text": f"调 {ASSAULT_SIZES[0]} 个师立即冲进缺口（从 {g[0]} 打起），扩大突破",
-                         "effect": {"kind": "assault", "target": g[0], "divisions": ASSAULT_SIZES[0]}})
-            events.append({"id": f"gap:{enemy}:{g[0]}", "kind": "出现缺口",
+                         "effect": {"kind": "assault", "target": g[0], "divisions": ASSAULT_SIZES[0], "hours": 48}})
+            events.append({"id": f"gap:{enemy}", "kind": "出现缺口",
                            "text": f"{enemy} 与我方接壤的省份中有 {len(g)} 个相连的省没有看到守军：{g[:8]}",
                            "facts": {}, "options": opts, "default": 0})
     # 3. enemy pockets
@@ -148,7 +152,7 @@ def detect(doc: dict, pview: dict, world, state: dict, paths: dict) -> list[dict
                  "effect": {"kind": "keep"}}]
         for n in ASSAULT_SIZES:
             opts.append({"id": len(opts), "text": f"另调 {n} 个师集中进攻包围圈（从 {min(sample)} 打起），尽快歼灭",
-                         "effect": {"kind": "assault", "target": min(sample), "divisions": n}})
+                         "effect": {"kind": "assault", "target": min(sample), "divisions": n, "hours": 72}})
         events.append({"id": key, "kind": "包围圈形成",
                        "text": f"{pk['owner']} 有 {pk.get('provinces')} 个省被切断（例如 {sample[:4]}）",
                        "facts": {}, "options": opts, "default": 0})
@@ -183,21 +187,22 @@ def detect(doc: dict, pview: dict, world, state: dict, paths: dict) -> list[dict
     return events
 
 
-def situation(doc: dict, pview: dict, state: dict) -> dict:
-    """The fixed summary sent with every question."""
+def situation(doc: dict, pview: dict, state: dict, world=None) -> dict:
+    """The fixed summary sent with every question (the fields hybrid_prompt.md describes)."""
     table = doctrine.formation_table(doc, pview, state)
     gt = (doc.get("meta") or {}).get("game_time") or {}
-    out = {"日期": f"{gt.get('year')}-{gt.get('month', 0):02d}-{gt.get('day', 0):02d} {gt.get('hour')}时",
-           "投降进度": {t: {"进度百分比": r.get("progress_pct"), "还差": r.get("units_still_needed")}
-                    for t, r in ((doc.get("_ext") or {}).get("surrender") or {}).items()
-                    if t in doctrine.attack_targets(doc)},
-           "近几天投降进度": {t: [[x[0][5:13], x[1]] for x in h[-8:]] for t, h in (state.get("progress") or {}).items()},
-           "部队": []}
+    out = {"date": f"{gt.get('year')}-{gt.get('month', 0):02d}-{gt.get('day', 0):02d} {gt.get('hour')}h",
+           "surrender": {t: {"progress_pct": r.get("progress_pct"), "units_still_needed": r.get("units_still_needed")}
+                         for t, r in ((doc.get("_ext") or {}).get("surrender") or {}).items()
+                         if t in doctrine.attack_targets(doc)},
+           "surrender_history": {t: [[x[0][5:13], x[1]] for x in h[-8:]]
+                                 for t, h in (state.get("progress") or {}).items()},
+           "formations": []}
     for f in table.values():
         if not f["unit_ids"]:
             continue
-        out["部队"].append({"名称": f["name"], "级别": "集团军群" if f["is_group"] else "集团军",
-                          "任务": "进攻" if f["role"] == "offensive" else "防守", "对手": f["enemy"],
-                          "师数": len(f["unit_ids"]), "各师状态": _use(pview, f["id"]),
-                          "执行模式": f.get("execution_type"), "箭头目标": _lines(f)})
+        out["formations"].append({"name": f["name"], "kind": "army_group" if f["is_group"] else "army",
+                                  "role": f["role"], "enemy": f["enemy"], "divisions": len(f["unit_ids"]),
+                                  "use": _use(pview, f["id"]), "execution_type": f.get("execution_type"),
+                                  "arrow_targets": _lines(f)})
     return out
