@@ -1,0 +1,592 @@
+"""Doctrine of the rule commander (2026-12-17): the routine decisions as fixed, generic rules on
+the staff's numbers (staff.py), at the level of battle plans.
+
+No per-division micro orders except retaking lost home provinces: manual orders cost the planning
+bonus, and the per-division rule staff of v0-v3 took 62 days. What the user's 26-27 day games and
+the 40-day "user opening, then hands off" replay showed (records/claude_c12, c13):
+  * one army group per enemy front, one front along the whole border on our own soil, one deep
+    arrow past the enemy capital; an exclave army aims at the same point (pincer);
+  * defended borders (likely enemies) held by their own army group with a front, never executed;
+  * plans executed at once when clearly stronger, in rush mode;
+  * all usable air wings on one army of the main effort, fighters on air superiority, bombers on
+    close air support; leaders get traits by a fixed priority; then leave the plans alone.
+
+decide(...) returns plan orders in the plan_orders format. Orders may name formations created
+earlier in the same beat: "ref" on create_army / create_army_group, "@ref" in army_id / army_ids
+(resolved by plan_orders.resolve_refs while the beat is carried out).
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime
+from pathlib import Path
+
+import commander_view as cv
+import map_geometry as mg
+import plan_orders as po
+import staff
+
+HERE = Path(__file__).resolve().parent
+STATE_FILE = HERE / "tables" / "rules_state.json"
+
+NEW_ARMY_MIN = 4             # free divisions that form a new army of their own
+STALL_DAYS = 10              # an arrow without progress this long gets another target (vanilla
+                             # force concentration drops a target after ~45 days; ours are deep)
+RETARGET_COOLDOWN_H = 72     # no second change of target for the same formation within this
+ASSAULT_DIVISIONS = 6        # divisions sent to retake one lost home province
+
+
+# ------------------------------------------------------------------ state
+def game_time(doc: dict) -> datetime | None:
+    gt = (doc.get("meta") or {}).get("game_time") or {}
+    try:
+        return datetime(gt["year"], gt["month"], gt["day"], gt.get("hour", 0))
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def load_state(doc: dict) -> dict:
+    now = game_time(doc)
+    try:
+        st = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        last = datetime.fromisoformat(st["last"])
+        if now is not None and now < last:
+            raise ValueError("an earlier save was loaded: new run")
+    except (OSError, ValueError, KeyError, TypeError):
+        st = {"start": now.isoformat() if now else None, "by_leader": {}, "targets": {}, "events": [],
+              "new_run": True}
+    st["last"] = now.isoformat() if now else st.get("last")
+    return st
+
+
+def save_state(st: dict) -> None:
+    st.pop("new_run", None)
+    st["events"] = st.get("events", [])[-60:]
+    STATE_FILE.write_text(json.dumps(st, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def _hours_between(a: str | None, b: datetime | None) -> float:
+    if not a or b is None:
+        return 1e9
+    try:
+        return (b - datetime.fromisoformat(a)).total_seconds() / 3600
+    except ValueError:
+        return 1e9
+
+
+# ------------------------------------------------------------------ formations
+def formation_table(doc: dict, pview: dict, state: dict) -> dict[int, dict]:
+    """Armies and army groups with their role (offensive / defensive) and enemy. Role and enemy
+    come from what the commander set up (by leader), else from the remembered front, else from
+    where the divisions stand."""
+    try:
+        remembered = json.loads(po.FRONTS_FILE.read_text(encoding="utf-8")).get("armies", {})
+    except (OSError, ValueError, AttributeError):
+        remembered = {}
+    secs = staff.sections(doc)
+    units = staff.own_divisions(doc)
+    targets = attack_targets(doc)
+    out = {}
+    groups = {g["army_group_id"]: g for g in pview.get("army_groups", [])}
+    for f in list(pview.get("armies", [])) + list(groups.values()):
+        fid = f["army_id"]
+        is_group = bool(f.get("is_army_group"))
+        info = state.get("by_leader", {}).get(str(f.get("leader_id"))) or {}
+        enemy = info.get("enemy") or (remembered.get(str(fid)) or {}).get("enemy")
+        role = info.get("role")
+        if is_group:
+            ids = [u for a in pview.get("armies", []) if a["army_id"] in (f.get("army_ids") or [])
+                   for u in _army_units(doc, a["army_id"])]
+        else:
+            ids = _army_units(doc, fid)
+        if role is None or enemy is None:
+            # where its divisions stand
+            near = {}
+            for i in ids:
+                pid = (units.get(i) or {}).get("province_id")
+                if pid is None:
+                    continue
+                s_ = min(secs, key=lambda s: staff.distance_to(s, pid), default=None)
+                if s_:
+                    near[s_["key"]] = near.get(s_["key"], 0) + 1
+            if near:
+                key = max(near, key=near.get)
+                s_ = next(s for s in secs if s["key"] == key)
+                role = role or ("offensive" if s_["role"] == "offensive" else "defensive")
+                enemy = enemy or s_["enemy"]
+        if role == "offensive" and enemy not in targets and targets:
+            enemy = targets[0]
+        out[fid] = {"id": fid, "is_group": is_group, "name": f.get("name"), "leader_id": f.get("leader_id"),
+                    "leader_rank": f.get("leader_rank"), "role": role or "offensive", "enemy": enemy,
+                    "unit_ids": ids, "fronts": f.get("fronts") or [], "execution_type": f.get("execution_type"),
+                    "army_group_id": f.get("army_group_id"), "army_ids": f.get("army_ids") or []}
+    return out
+
+
+def _army_units(doc: dict, army_id: int) -> list[int]:
+    return [u["unit_id"] for u in (doc.get("world") or {}).get("own_units", [])
+            if (u.get("formation") or {}).get("army_id") == army_id]
+
+
+def attack_targets(doc: dict) -> list[str]:
+    """Enemies at war that we border, primary targets of the scenario first."""
+    ext = doc.get("_ext") or {}
+    at_war = sorted({(e.get("controller") or {}).get("tag") for e in ext.get("enemy_border", [])} - {None})
+    prim = [t for t in sorted(cv.PRIMARY_TARGETS) if t in at_war]
+    return prim + [t for t in at_war if t not in prim]
+
+
+def _has_front(f: dict) -> bool:
+    return any(x.get("front_provinces") for x in f.get("fronts") or [])
+
+
+def plan_holder(f: dict, table: dict) -> bool:
+    """Does this formation carry a plan of its own (and so needs a front, an arrow, execution)?
+    A group does when it has a front, or when none of its armies has one (the group plan is the
+    default); an army does when it has its own front (an exclave army), or when its group does
+    not carry the plan."""
+    if f["is_group"]:
+        if _has_front(f):
+            return True
+        members = [table[i] for i in f.get("army_ids") or [] if i in table]
+        return bool(members) and not any(_has_front(m) for m in members)
+    if _has_front(f):
+        return True
+    g = table.get(f.get("army_group_id"))
+    return g is None or not plan_holder(g, table)
+
+
+# ------------------------------------------------------------------ opening
+def opening(doc: dict, pview: dict, world, state: dict, notes: list) -> list[dict]:
+    """Order of battle from scratch: every division to the border section it stands at, armies
+    of neighbours, army groups under field marshals, fronts, deep arrows, execution, air."""
+    secs = staff.sections(doc)
+    free = staff.free_division_ids(doc, pview)
+    if not secs or not free:
+        return []
+    asg = staff.assign_to_sections(doc, free, secs)
+    units = staff.own_divisions(doc)
+    targets = attack_targets(doc)
+    # armies per section
+    armies = []  # {"ref", "units", "section", "role", "enemy"}
+    for s in sorted(secs, key=lambda s: (s["role"] != "offensive", -len(asg.get(s["key"], [])))):
+        ids = asg.get(s["key"]) or []
+        if not ids:
+            continue
+        if s["role"] == "offensive" and s["enemy"] in targets:
+            chunks = staff.split_into_armies(doc, s, ids)
+            role = "offensive"
+        else:
+            chunks = staff.split_into_armies(doc, s, ids)
+            role = "defensive"
+        for c in chunks:
+            armies.append({"ref": f"A{len(armies) + 1}", "units": c, "section": s["key"], "role": role,
+                           "enemy": s["enemy"], "region": s["region"]})
+    # army groups: per enemy; the attack's main section first, exclaves join while there is room
+    groups = []
+    for enemy in dict.fromkeys(a["enemy"] for a in armies):
+        mine = [a for a in armies if a["enemy"] == enemy]
+        role = mine[0]["role"]
+        main_sec = max((s for s in secs if s["enemy"] == enemy), key=lambda s: len(s["provinces"]))
+        mine.sort(key=lambda a: a["section"] != main_sec["key"])
+        for k in range(0, len(mine), staff.GROUP_MAX):
+            groups.append({"ref": f"G{len(groups) + 1}", "armies": mine[k:k + staff.GROUP_MAX], "role": role,
+                           "enemy": enemy, "main_section": main_sec["key"]})
+    # leaders
+    scores = staff.leader_scores(doc)
+    pool = [l for l in pview.get("unassigned_leaders", []) if l.get("leader_id") in scores]
+    marshals = [l["leader_id"] for l in pool if l.get("rank") == "field_marshal"]
+    generals = [l["leader_id"] for l in pool if l.get("rank") == "general"]
+    orders = []
+    for g in sorted(groups, key=lambda g: g["role"] != "offensive"):
+        key = "marshal" if g["role"] == "offensive" else "defense"
+        if marshals:
+            best = max(marshals, key=lambda i: scores[i][key])
+            marshals.remove(best)
+        elif generals:
+            best = max(generals, key=lambda i: scores[i][key])
+            generals.remove(best)
+            orders.append({"type": "promote", "leader_id": best,
+                           "reason": f"规则：{g['enemy']} 方向的集团军群需要元帅，晋升评分最高的将军"})
+        else:
+            best = None
+        g["leader_id"] = best
+    off_armies = [a for a in armies if a["role"] == "offensive"]
+    off_armies.sort(key=lambda a: -staff.armor_share(doc, a["units"]))
+    for a in off_armies + [a for a in armies if a["role"] != "offensive"]:
+        if not generals:
+            a["leader_id"] = None
+            continue
+        if a["role"] == "offensive":
+            want_armor = staff.armor_share(doc, a["units"]) >= 0.1
+            best = max(generals, key=lambda i: (scores[i]["armor"] and want_armor, scores[i]["attack"]))
+        else:
+            best = max(generals, key=lambda i: scores[i]["defense"])
+        generals.remove(best)
+        a["leader_id"] = best
+    for a in armies:
+        orders.append({"type": "create_army", "ref": a["ref"], "unit_ids": a["units"], "leader_id": a["leader_id"],
+                       "reason": f"规则：{a['section']} 段边境附近的 {len(a['units'])} 个师就近编成集团军"
+                                 f"（{'进攻' if a['role'] == 'offensive' else '防守'}）"})
+        if a["leader_id"] is not None:
+            state["by_leader"][str(a["leader_id"])] = {"role": a["role"], "enemy": a["enemy"], "section": a["section"],
+                                                       "kind": "army"}
+    for g in groups:
+        orders.append({"type": "create_army_group", "ref": g["ref"], "army_ids": ["@" + a["ref"] for a in g["armies"]],
+                       "leader_id": g["leader_id"],
+                       "reason": f"规则：{g['enemy']} 方向的 {len(g['armies'])} 个集团军编成集团军群"})
+        if g["leader_id"] is not None:
+            state["by_leader"][str(g["leader_id"])] = {"role": g["role"], "enemy": g["enemy"],
+                                                       "section": g["main_section"], "kind": "group"}
+    # fronts, arrows, execution
+    for g in groups:
+        main = [a for a in g["armies"] if a["section"] == g["main_section"]]
+        others = [a for a in g["armies"] if a["section"] != g["main_section"]]
+        orders.append({"type": "front_line", "army_id": "@" + g["ref"], "enemy": g["enemy"],
+                       "reason": "规则：集团军群一条前线，沿本国领土上的整段边境"})
+        for a in others:
+            orders.append({"type": "front_line", "army_id": "@" + a["ref"], "enemy": g["enemy"], "section": "near_units",
+                           "reason": "规则：另一块领土上的集团军沿它所在的那段边境画自己的前线"})
+        if g["role"] != "offensive":
+            continue
+        sec = next(s for s in secs if s["key"] == g["main_section"])
+        own = _own_front_provinces(doc, sec)
+        tgt = staff.deep_target(doc, own, g["enemy"], world)
+        ratio = staff.force_ratio(doc, g["enemy"], [u for a in g["armies"] for u in a["units"]], world)
+        notes.append({"force_ratio": ratio})
+        if not tgt:
+            notes.append({"warning": f"{g['enemy']} 找不到纵深目标"})
+            continue
+        notes.append({"deep_target": dict(tgt, group=g["ref"])})
+        holders = ["@" + g["ref"]] + ["@" + a["ref"] for a in others]
+        for h in holders:
+            orders.append({"type": "offensive_line", "army_id": h, "path": [tgt["target"]],
+                           "reason": f"规则：进攻线指向敌方首都（{tgt['capital']}）后方纵深的 {tgt['target']}"
+                                     + ("，与主攻钳形会合" if h != holders[0] else "")})
+        state["targets"]["leader:" + str(g["leader_id"])] = {"target": tgt["target"], "enemy": g["enemy"],
+                                                             "set": state["last"], "how": "deep"}
+        for a in others:
+            state["targets"]["leader:" + str(a["leader_id"])] = {"target": tgt["target"], "enemy": g["enemy"],
+                                                                 "set": state["last"], "how": "deep_pincer"}
+        mode = staff.execution_mode(ratio.get("ratio"))
+        for h in holders:
+            orders.append({"type": "execution_type", "army_id": h, "mode": mode,
+                           "reason": f"规则：兵力比 {ratio.get('ratio')}，执行模式 {mode}"})
+        if ratio.get("ratio") is None or ratio["ratio"] >= staff.OFFENSIVE_MIN_RATIO:
+            for h in holders:
+                orders.append({"type": "execute", "army_id": h, "on": True,
+                               "reason": "规则：我方明显占优，立即执行计划，全线推进"})
+        else:
+            notes.append({"hold": f"{g['enemy']} 方向兵力比 {ratio.get('ratio')}，不发起全线进攻"})
+    # air: every usable wing on the main attack's army with the most armour
+    wings = [w for w in pview.get("air_wings", []) if isinstance(w, dict) and w.get("wing_id") is not None]
+    split = staff.air_split(wings)
+    main_off = [a for a in off_armies if any(g["role"] == "offensive" and a in g["armies"] and
+                                            a["section"] == g["main_section"] for g in groups)]
+    if main_off and (split["air_superiority"] or split["cas"]):
+        target_army = max(main_off, key=lambda a: (staff.armor_share(doc, a["units"]), len(a["units"])))
+        ids = split["air_superiority"] + split["cas"]
+        orders.append({"type": "air_attach", "army_id": "@" + target_army["ref"], "wing_ids": ids,
+                       "reason": "规则：全部可用联队集中支援主攻方向装甲最多的集团军"})
+        if split["air_superiority"]:
+            orders.append({"type": "air_mission", "wing_ids": split["air_superiority"], "mission": "air_superiority",
+                           "reason": "规则：战斗机执行制空"})
+        if split["cas"]:
+            orders.append({"type": "air_mission", "wing_ids": split["cas"], "mission": "cas",
+                           "reason": "规则：对地攻击机执行近距离空中支援"})
+        state["air"] = {"leader_id": target_army.get("leader_id"), "set": state["last"]}
+    state["events"].append({"at": state["last"], "kind": "opening",
+                            "armies": len(armies), "groups": len(groups)})
+    return orders
+
+
+def _own_front_provinces(doc: dict, sec: dict) -> list[int]:
+    """The section's provinces on our own soil (a front is never drawn on another country's)."""
+    ext = doc.get("_ext") or {}
+    foreign = {b["province_id"] for b in ext.get("own_border", []) if b.get("friendly_controller")}
+    own = [p for p in sec["provinces"] if p not in foreign]
+    return own or list(sec["provinces"])
+
+
+# ------------------------------------------------------------------ routine beats
+def routine(doc: dict, pview: dict, world, state: dict, paths: dict, notes: list) -> list[dict]:
+    orders: list[dict] = []
+    table = formation_table(doc, pview, state)
+    now = game_time(doc)
+    # force ratio per enemy: all our attacking divisions against that enemy's whole army
+    # (one army alone against the whole enemy army looked like inferiority and stopped attacks)
+    ratios = {}
+    for enemy in {f["enemy"] for f in table.values() if f["role"] == "offensive" and f["enemy"]}:
+        ids = sorted({u for f in table.values() if not f["is_group"] and f["role"] == "offensive"
+                      and f["enemy"] == enemy for u in f["unit_ids"]})
+        ratios[enemy] = staff.force_ratio(doc, enemy, ids, world)
+        notes.append({"force_ratio": ratios[enemy]})
+    for f in table.values():
+        if not f["unit_ids"] or not plan_holder(f, table):
+            continue
+        if not f["enemy"]:
+            continue
+        has_front = any(x.get("front_provinces") for x in f["fronts"])
+        if not has_front:
+            if f["role"] == "offensive" and f["enemy"] not in attack_targets(doc):
+                continue
+            orders.append({"type": "front_line", "army_id": f["id"], "enemy": f["enemy"],
+                           **({} if f["is_group"] else {"section": "near_units"}),
+                           "reason": "规则：没有前线的部队按原作战对象、在它的部队所在的那段边境重画前线"})
+            continue
+        if f["role"] != "offensive":
+            continue
+        orders += _offensive_upkeep(doc, f, world, state, paths, notes, now, ratios.get(f["enemy"]) or {})
+    orders += _traits(doc, pview, table)
+    orders += _air(doc, pview, table, state)
+    orders += _new_armies(doc, pview, table, world, state, notes)
+    return orders
+
+
+def _target_key(f: dict) -> str:
+    return "leader:" + str(f.get("leader_id"))
+
+
+def _choose_target(doc: dict, f: dict, world, state: dict, paths: dict, exclude=(), prefer: str = "deep") -> dict | None:
+    """A deep point past the enemy's most valuable remaining province, seen from this formation's
+    front; after a stalled deep thrust (prefer="victory_points"), the remaining victory-point
+    province with the best surrender gain per distance."""
+    front = max((p for p in (paths.get(f["id"]) or {}).values() if p), key=len, default=None) or _front_proxy(doc, f)
+    if not front:
+        return None
+    if prefer == "deep":
+        tgt = staff.deep_target(doc, front, f["enemy"], world)
+        if tgt and tgt["target"] not in exclude:
+            return dict(tgt, how="deep")
+    for r in staff.best_remaining_targets(doc, f["enemy"], front, n=8):
+        if r["province_id"] not in exclude and world.controller_tag(r["province_id"]) == f["enemy"]:
+            return {"target": r["province_id"], "how": "victory_points", "score": r["score"]}
+    return None
+
+
+def _front_proxy(doc: dict, f: dict, k: int = 8) -> list[int]:
+    """Our border provinces facing this formation's enemy nearest to its divisions (when the plan
+    path cannot be read)."""
+    ext = doc.get("_ext") or {}
+    ctrl = {e["province_id"]: (e.get("controller") or {}).get("tag") for e in ext.get("enemy_border", [])}
+    border = [b["province_id"] for b in ext.get("own_border", [])
+              if any(ctrl.get(n) == f["enemy"] for n in b.get("enemy_neighbors", []))]
+    units = staff.own_divisions(doc)
+    c = mg.centre([(units.get(i) or {}).get("province_id") for i in f["unit_ids"]])
+    if not border or not c:
+        return border[:k]
+    border.sort(key=lambda p: (mg.xy(p)[0] - c[0]) ** 2 + (mg.xy(p)[1] - c[1]) ** 2 if mg.xy(p) else 1e12)
+    return border[:k]
+
+
+def _pocket_in_front(doc: dict, seg: list[int], enemy: str) -> int | None:
+    """If the enemy provinces this front segment faces are all inside an encircled pocket, the
+    pocket province it faces (the arrow then attacks the pocket, not the far target)."""
+    if not seg:
+        return None
+    top = (doc.get("_ext") or {}).get("topology") or {}
+    pocket = {p for pk in top.get("enemy_pockets", []) if pk.get("owner") == enemy
+              for p in (pk.get("province_ids") or pk.get("sample") or [])}
+    if not pocket:
+        return None
+    segset = set(seg)
+    facing = {n for p in seg for n in mg.land_neighbours(p) if n not in segset}
+    ext = doc.get("_ext") or {}
+    enemy_border = {e["province_id"] for e in ext.get("enemy_border", [])
+                    if (e.get("controller") or {}).get("tag") == enemy}
+    facing &= enemy_border | pocket
+    if facing and facing <= pocket:
+        return min(facing)
+    return None
+
+
+def _offensive_upkeep(doc, f, world, state, paths, notes, now, ratio: dict) -> list[dict]:
+    orders = []
+    key = _target_key(f)
+    cur = state["targets"].get(key) or {}
+    lines = [l for x in f["fronts"] for l in x.get("offensive_lines", []) if l.get("path")]
+    stale = []
+    forced = (state.get("force_target") or {}).pop(key, None)  # the commander's choice (hybrid)
+    if forced is not None and world.controller_tag(forced) == f["enemy"]:
+        for l in lines:
+            if l["path"][-1] != forced:
+                orders.append({"type": "delete_offensive_line", "army_id": f["id"], "plan_id": l["plan_id"],
+                               "reason": "总司令：改换进攻目标"})
+        if not any(l["path"][-1] == forced for l in lines):
+            orders.append({"type": "offensive_line", "army_id": f["id"], "path": [forced],
+                           "reason": f"总司令：进攻目标改为 {forced}"})
+        state["targets"][key] = {"target": forced, "enemy": f["enemy"], "set": state["last"], "how": "commander"}
+        state["events"].append({"at": state["last"], "kind": "retarget", "formation": f["name"], "target": forced,
+                                "why": "总司令选择"})
+        orders.append({"type": "execute", "army_id": f["id"], "on": True, "reason": "总司令：新目标，保持进攻"})
+        return orders
+    for l in lines:
+        tgt = l["path"][-1]
+        holder = world.controller_tag(tgt)
+        # taken by us, or now held by someone else (a third country); an unreadable controller
+        # (None) is not a reason to redraw: a redraw stops the plan and costs its preparation
+        lost = bool(l.get("target_taken")) or (holder is not None and holder != f["enemy"])
+        stalled = False
+        since = l.get("no_progress_since")
+        if since and (l.get("provinces_to_target") or 0) > 0:
+            try:
+                d0 = datetime.strptime(since.split(" ")[0], "%Y-%m-%d")
+                stalled = now is not None and (now - d0).days >= STALL_DAYS
+            except ValueError:
+                stalled = False
+        if lost or (stalled and _hours_between(cur.get("set"), now) >= RETARGET_COOLDOWN_H):
+            stale.append((l, "目标已不在敌方手中" if lost else f"进攻线 {STALL_DAYS} 天没有进展"))
+    bare = [x for x in f["fronts"] if x.get("front_provinces") and not x.get("offensive_lines")]
+    if stale or (bare and not lines) or not lines:
+        exclude = {l["path"][-1] for l, _ in stale}
+        stalled_only = bool(stale) and all("没有进展" in why for _, why in stale)
+        tgt = _choose_target(doc, f, world, state, paths, exclude,
+                             prefer="victory_points" if stalled_only else "deep")
+        if tgt is None:
+            notes.append({"warning": f"{f['name']} 找不到新的进攻目标"})
+            return orders
+        for l, why in stale:
+            orders.append({"type": "delete_offensive_line", "army_id": f["id"], "plan_id": l["plan_id"],
+                           "reason": f"规则：{why}，换目标"})
+        orders.append({"type": "offensive_line", "army_id": f["id"], "path": [tgt["target"]],
+                       "reason": f"规则：新的进攻目标 {tgt['target']}（{tgt['how']}）"
+                                 + (f"，原因：{stale[0][1]}" if stale else "")})
+        state["targets"][key] = {"target": tgt["target"], "enemy": f["enemy"], "set": state["last"], "how": tgt["how"]}
+        state["events"].append({"at": state["last"], "kind": "retarget", "formation": f["name"],
+                                "target": tgt["target"], "why": stale[0][1] if stale else "没有进攻线"})
+        need_exec = True
+    else:
+        # a front segment without an arrow (the game split the front after a pocket): aim it at
+        # this formation's own target
+        need_exec = False
+        tgt_id = cur.get("target") or lines[0]["path"][-1]
+        for x in bare:
+            seg = (paths.get(f["id"]) or {}).get(x["plan_id"]) or []
+            pocket = _pocket_in_front(doc, seg, f["enemy"])
+            if pocket:
+                orders.append({"type": "offensive_line", "army_id": f["id"], "front_plan_id": x["plan_id"],
+                               "path": [pocket], "reason": "系统：被拆出的前线段面对包围圈，进攻包围圈"})
+            else:
+                orders.append({"type": "offensive_line", "army_id": f["id"], "front_plan_id": x["plan_id"],
+                               "path": [tgt_id], "reason": "系统：被拆出的前线段补线，指向本部队已有的目标"})
+            need_exec = True
+    executing = any(x.get("executing") for x in f["fronts"])
+    mode = staff.execution_mode(ratio.get("ratio"))
+    r = ratio.get("ratio")
+    if f.get("execution_type") == "rush" and r is not None and r >= 0.8 * staff.RUSH_RATIO:
+        mode = "rush"  # hysteresis: no flapping around the threshold
+    mode = (state.get("mode_override") or {}).get(key) or mode  # the commander's choice (hybrid)
+    if f.get("execution_type") and f["execution_type"] != mode:
+        orders.append({"type": "execution_type", "army_id": f["id"], "mode": mode,
+                       "reason": f"规则：兵力比 {ratio.get('ratio')}，执行模式改为 {mode}"})
+    attack_ok = ratio.get("ratio") is None or ratio["ratio"] >= staff.OFFENSIVE_MIN_RATIO
+    if attack_ok and (need_exec or not executing):
+        orders.append({"type": "execute", "army_id": f["id"], "on": True,
+                       "reason": "规则：保持计划执行"})
+    return orders
+
+
+def _traits(doc: dict, pview: dict, table: dict) -> list[dict]:
+    orders = []
+    by_leader = {f["leader_id"]: f for f in table.values() if f.get("leader_id") is not None}
+    for c in pview.get("commanders", []) or []:
+        if not isinstance(c, dict) or not c.get("learnable_traits"):
+            continue
+        f = by_leader.get(c.get("leader_id"))
+        if not f:
+            continue
+        rank = "field_marshal" if f["is_group"] else "general"
+        pri = staff.trait_priority(rank, f["role"], staff.armor_share(doc, f["unit_ids"]))
+        pick = next((t for t in pri if t in c["learnable_traits"]), None)
+        if pick:
+            orders.append({"type": "learn_trait", "leader_id": c["leader_id"], "trait": pick,
+                           "reason": f"规则：按固定顺序给{'元帅' if rank == 'field_marshal' else '将军'}学特质"})
+    return orders
+
+
+def _air(doc: dict, pview: dict, table: dict, state: dict) -> list[dict]:
+    """Wings not attached to an existing army go to the main attack's army with the most armour;
+    missions by aircraft type."""
+    wings = [w for w in pview.get("air_wings", []) if isinstance(w, dict) and w.get("wing_id") is not None]
+    if not wings:
+        return []
+    armies = {f["id"]: f for f in table.values() if not f["is_group"]}
+    loose = [w for w in wings if w.get("can_support_army") and w.get("army_id") not in armies]
+    air = state.get("air") or {}
+    if air.get("force"):  # the commander moved the air force to another army (hybrid)
+        dest = next((f for f in armies.values() if f.get("leader_id") == air.get("leader_id")), None)
+        air.pop("force", None)
+        if dest:
+            loose = [w for w in wings if w.get("can_support_army") and w.get("army_id") != dest["id"]]
+    split = staff.air_split(wings)
+    orders = []
+    off = [f for f in armies.values() if f["role"] == "offensive" and f["unit_ids"]]
+    if loose and off:
+        prev = (state.get("air") or {}).get("leader_id")
+        tgt = next((f for f in off if f.get("leader_id") == prev), None) or \
+            max(off, key=lambda f: (staff.armor_share(doc, f["unit_ids"]), len(f["unit_ids"])))
+        ids = [w["wing_id"] for w in loose if w["wing_id"] in split["air_superiority"] + split["cas"]]
+        if ids:
+            orders.append({"type": "air_attach", "army_id": tgt["id"], "wing_ids": ids,
+                           "reason": "规则：未分配的联队支援主攻方向装甲最多的集团军"})
+            state["air"] = {"leader_id": tgt.get("leader_id"), "set": state["last"]}
+    for mission in ("air_superiority", "cas"):
+        need = [w["wing_id"] for w in wings if w["wing_id"] in split[mission] and mission not in (w.get("missions") or [])]
+        if need:
+            orders.append({"type": "air_mission", "wing_ids": need, "mission": mission,
+                           "reason": "规则：按机种设任务"})
+    return orders
+
+
+def _new_armies(doc, pview, table, world, state, notes) -> list[dict]:
+    """Free divisions (new from production, or left over) form a new army that attacks next to
+    where they stand, towards the main target; home-defense shortfalls are filled first."""
+    free = staff.free_division_ids(doc, pview)
+    if len(free) < NEW_ARMY_MIN:
+        return []
+    secs = staff.sections(doc)
+    if not secs:
+        return []
+    # divisions standing on a short home-defense section stay there (the hard rule)
+    guard = {p["prov"] for s in cv.border_sections(doc) if s["role"] == "home_defense"
+             for p in s["provinces"] if p["prov"] in (s.get("short_provinces") or [])}
+    units = staff.own_divisions(doc)
+    ids = [i for i in free if (units.get(i) or {}).get("province_id") not in guard][:staff.ARMY_MAX]
+    if len(ids) < NEW_ARMY_MIN:
+        return []
+    scores = staff.leader_scores(doc)
+    generals = [l["leader_id"] for l in pview.get("unassigned_leaders", []) if l.get("rank") == "general"
+                and l["leader_id"] in scores]
+    leader = max(generals, key=lambda i: scores[i]["attack"]) if generals else None
+    enemy = (attack_targets(doc) or [None])[0]
+    if enemy is None:
+        return []
+    ref = f"N{len(state.get('events', []))}"
+    orders = [{"type": "create_army", "ref": ref, "unit_ids": ids, "leader_id": leader,
+               "reason": f"规则：{len(ids)} 个不属于任何集团军的师编成新集团军投入进攻"},
+              {"type": "front_line", "army_id": "@" + ref, "enemy": enemy, "section": "near_units",
+               "reason": "规则：新集团军在它的师所在的那段边境画前线"}]
+    main = next((v for k, v in state["targets"].items() if v.get("enemy") == enemy and v.get("how") == "deep"), None)
+    if main:
+        orders.append({"type": "offensive_line", "army_id": "@" + ref, "path": [main["target"]],
+                       "reason": "规则：指向主攻的纵深目标"})
+        orders.append({"type": "execute", "army_id": "@" + ref, "on": True, "reason": "规则：投入进攻"})
+    if leader is not None:
+        state["by_leader"][str(leader)] = {"role": "offensive", "enemy": enemy, "kind": "army"}
+        if main:
+            state["targets"]["leader:" + str(leader)] = dict(main, how="deep_pincer", set=state["last"])
+    state["events"].append({"at": state["last"], "kind": "new_army", "divisions": len(ids)})
+    return orders
+
+
+# ------------------------------------------------------------------ entry
+def decide(doc: dict, pview: dict, world, paths: dict, state: dict | None = None) -> dict:
+    """Plan orders of this beat and notes for the record. `state`: the rule state, already loaded
+    (and changed by the commander's choices) when the hybrid commander calls."""
+    state = state if state is not None else load_state(doc)
+    notes: list = []
+    if not pview.get("armies") and staff.free_division_ids(doc, pview):
+        orders = opening(doc, pview, world, state, notes)
+    else:
+        orders = routine(doc, pview, world, state, paths, notes)
+    return {"plan_orders": orders, "notes": notes, "state": state}

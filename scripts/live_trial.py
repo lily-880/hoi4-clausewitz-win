@@ -734,13 +734,21 @@ def cmd_tick(args):
     if args.allow_write and pinfo.get("orders"):  # commander's plan orders first (they set who is where)
         import plan_orders as po
         view_now = pinfo.get("view") or {}
+        made = {}  # "ref" of a create order -> the new army / army group id (same-beat references)
         for i_po, po_order in enumerate(pinfo["orders"]):
+            po_order, missing = po.resolve_refs(po_order, made)
+            if missing:
+                plan_results.append({"order": po_order, "ok": False,
+                                     "stop": f"引用的集团军没有建成：{missing}", "new_id": None})
+                continue
             try:
                 if i_po:  # a front drawn by the previous order gets its plan id only now
                     view_now = po.view(doc)
                 rep = po.apply(po_order, view_now, live=True)
             except Exception as e:
                 rep = {"ok": False, "stop": f"{type(e).__name__}: {e}"[:200]}
+            if po_order.get("ref"):
+                made[po_order["ref"]] = (rep.get("army_id") or rep.get("army_group_id")) if rep.get("ok") else None
             plan_results.append({"order": po_order, "ok": bool(rep.get("ok")), "stop": rep.get("stop"),
                                  "new_id": rep.get("army_id") or rep.get("army_group_id")})
             ledger({"type": "plan_" + po_order.get("type", "?"), "order": po_order,

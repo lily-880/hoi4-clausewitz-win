@@ -566,6 +566,32 @@ def validate(order: dict, doc: dict, pview: dict) -> str | None:
     return None
 
 
+def resolve_refs(order: dict, made: dict) -> tuple[dict, list[str]]:
+    """Orders of one beat may name formations created earlier in the same beat (the rule
+    commander's opening builds armies, groups, fronts and lines while paused): a create order
+    carries "ref": "A1", later orders use "@A1" in army_id / group_id / army_ids. Returns the order
+    with ids filled in and the refs still unknown (their create order failed)."""
+    out = dict(order)
+    missing: list[str] = []
+
+    def res(v):
+        if isinstance(v, str) and v.startswith("@"):
+            if v[1:] in made and made[v[1:]] is not None:
+                return made[v[1:]]
+            missing.append(v)
+        return v
+    for k in ("army_id", "group_id"):
+        if k in out:
+            out[k] = res(out[k])
+    if isinstance(out.get("army_ids"), list):
+        out["army_ids"] = [res(x) for x in out["army_ids"]]
+        if missing and out.get("type") == "create_army_group":
+            # build the group from the armies that exist; drop the failed ones
+            out["army_ids"] = [x for x in out["army_ids"] if not (isinstance(x, str) and x.startswith("@"))]
+            missing = [] if out["army_ids"] else missing
+    return out, missing
+
+
 def _remember_front(army_id: int, spec: dict) -> None:
     try:
         data = json.loads(FRONTS_FILE.read_text(encoding="utf-8"))

@@ -1,0 +1,128 @@
+"""Province geometry from the game's own map files (read only): centroid, terrain, land/sea.
+
+The commander's staff needs directions ("past the enemy capital, seen from our front"), which
+the memory reads (adjacency, controller) do not give. map/provinces.bmp paints every province in
+the colour listed in map/definition.csv; the mean pixel of a colour is the province centre.
+
+  python -I calling/map_geometry.py build      # writes tables/province_map.json (once per game version)
+
+Coordinates are image pixels: x to the east, y to the SOUTH (bitmap rows top-down). The world map
+wraps east-west; distances here ignore the wrap (fine for one theatre, not across the date line).
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+TABLE = HERE / "tables" / "province_map.json"
+GAME_DIR = Path(os.environ.get("HOI4_GAME_DIR", r"D:\STEAM\steam\steamapps\common\Hearts of Iron IV"))
+
+_cache: dict | None = None
+
+
+def build(game_dir: Path = GAME_DIR) -> dict:
+    import numpy as np
+    from PIL import Image
+
+    rows = {}
+    for line in (game_dir / "map" / "definition.csv").read_text(encoding="utf-8", errors="replace").splitlines():
+        parts = line.split(";")
+        if len(parts) < 7 or not parts[0].isdigit():
+            continue
+        pid, r, g, b = (int(x) for x in parts[:4])
+        if pid == 0:
+            continue
+        rows[(r << 16) | (g << 8) | b] = (pid, parts[4], parts[6])
+    img = np.asarray(Image.open(game_dir / "map" / "provinces.bmp").convert("RGB"), dtype=np.uint32)
+    h, w, _ = img.shape
+    key = (img[:, :, 0] << 16) | (img[:, :, 1] << 8) | img[:, :, 2]
+    flat = key.ravel()
+    uniq, inv, counts = np.unique(flat, return_inverse=True, return_counts=True)
+    ys, xs = np.divmod(np.arange(flat.size, dtype=np.int64), w)
+    sx = np.bincount(inv, weights=xs, minlength=uniq.size)
+    sy = np.bincount(inv, weights=ys, minlength=uniq.size)
+    out = {}
+    for k, n, x, y in zip(uniq.tolist(), counts.tolist(), sx.tolist(), sy.tolist()):
+        row = rows.get(k)
+        if row is None:
+            continue
+        pid, kind, terrain = row
+        out[str(pid)] = [round(x / n, 1), round(y / n, 1), terrain, kind, n, []]
+    # neighbours: provinces whose pixels touch (4-neighbourhood, east-west wrap). Straits and
+    # other special links of map/adjacencies.csv are not included.
+    pairs = set()
+    for a, b in ((key[:, :-1], key[:, 1:]), (key[:-1, :], key[1:, :]), (key[:, -1:], key[:, :1])):
+        m = a != b
+        if m.any():
+            ab = np.stack([a[m], b[m]], axis=1)
+            ab.sort(axis=1)
+            for x_, y_ in np.unique(ab, axis=0).tolist():
+                pairs.add((x_, y_))
+    for x_, y_ in pairs:
+        ra, rb = rows.get(x_), rows.get(y_)
+        if ra and rb and str(ra[0]) in out and str(rb[0]) in out:
+            out[str(ra[0])][5].append(rb[0])
+            out[str(rb[0])][5].append(ra[0])
+    for v in out.values():
+        v[5].sort()
+    return {"source": "map/provinces.bmp + map/definition.csv (mean pixel per province colour; "
+                      "neighbours = touching pixels)",
+            "width": w, "height": h, "fields": ["x", "y", "terrain", "type", "pixels", "neighbours"],
+            "provinces": out}
+
+
+def table() -> dict:
+    global _cache
+    if _cache is None:
+        _cache = json.loads(TABLE.read_text(encoding="utf-8"))["provinces"]
+    return _cache
+
+
+def xy(pid: int) -> tuple[float, float] | None:
+    row = table().get(str(pid))
+    return (row[0], row[1]) if row else None
+
+
+def terrain(pid: int) -> str | None:
+    row = table().get(str(pid))
+    return row[2] if row else None
+
+
+def is_land(pid: int) -> bool:
+    row = table().get(str(pid))
+    return bool(row) and row[3] == "land"
+
+
+def neighbours(pid: int) -> list[int]:
+    """Provinces touching this one on the map (land and sea; no strait links)."""
+    row = table().get(str(pid))
+    return list(row[5]) if row and len(row) > 5 else []
+
+
+def land_neighbours(pid: int) -> list[int]:
+    return [n for n in neighbours(pid) if is_land(n)]
+
+
+def dist(a: int, b: int) -> float | None:
+    pa, pb = xy(a), xy(b)
+    if pa is None or pb is None:
+        return None
+    return math.hypot(pa[0] - pb[0], pa[1] - pb[1])
+
+
+def centre(pids) -> tuple[float, float] | None:
+    pts = [p for p in (xy(x) for x in pids) if p]
+    if not pts:
+        return None
+    return (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["build"]:
+        data = build()
+        TABLE.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
+        print("provinces", len(data["provinces"]), "->", TABLE)

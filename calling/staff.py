@@ -1,0 +1,394 @@
+"""Staff computations of the rule commander (2026-12-17). Generic: no country, province or save
+constant appears here.
+
+Inputs are the capture document as the deciders see it (decide_v0.load_input: "world", "_ext" =
+commander_ext, "meta"), the order-of-battle view (plan_orders.view) and the static map table
+(map_geometry). A `world` adapter answers what the capture does not hold (who controls a province
+deep in enemy land, how many divisions an enemy has); doctrine.py and the language model read the
+numbers produced here.
+
+Calibrations (records/claude_c13):
+  * DEEP_TARGET_DEPTH: the user's two demonstrations (27 and 26 days) aimed the main thrust at a
+    point past the enemy capital, 2.33 times the distance front -> capital from the front centre
+    (1.33 times past the capital), straight on; an exclave army aimed at the same depth.
+  * execution mode by force ratio: the user's rule (2026-12-16) "clearly stronger -> execute the
+    plan and push the whole line; about equal or weaker -> no general offensive".
+"""
+from __future__ import annotations
+
+import math
+from collections import Counter
+
+import commander_view as cv
+import map_geometry as mg
+
+DEEP_TARGET_DEPTH = 1.33          # past the capital, in units of the distance front centre -> capital
+ARMY_MAX = 24                     # divisions one general commands at full effect
+GROUP_MAX = 5                     # armies one field marshal commands
+DEFENSE_MARGIN_PER = 4            # one extra division per this many defended border provinces
+RUSH_RATIO = 1.5                  # force ratio from which plans run in rush mode (the user's 26-day
+                                  # demo ran rush at 104 against 64 divisions, value ratio 1.65)
+BALANCED_RATIO = 1.15             # ... balanced; below: careful (and no general offensive)
+OFFENSIVE_MIN_RATIO = 1.15        # about equal or weaker: no general offensive (the user's rule)
+
+# Rough offensive value of a line battalion (infantry = 1). Vanilla AI force concentration weighs
+# breakthrough, attack and armour high (defines AIFC_UNIT_SCORE_*); the capture gives battalion
+# types only, so the weights are per type.
+BATTALION_VALUE = {
+    "infantry": 1.0, "mountaineers": 1.1, "marine": 1.1, "paratrooper": 1.0, "cavalry": 0.9,
+    "camelry": 0.8, "motorized": 1.3, "mechanized": 1.7, "amphibious_mechanized": 1.6,
+    "light_armor": 3.0, "medium_armor": 4.0, "heavy_armor": 5.0, "modern_armor": 5.5,
+    "super_heavy_armor": 6.0, "amphibious_armor": 3.0, "artillery_brigade": 1.2,
+    "anti_tank_brigade": 1.0, "anti_air_brigade": 0.6, "rocket_artillery_brigade": 1.3,
+    "motorized_rocket_brigade": 1.5, "militia": 0.6, "irregular_infantry": 0.6,
+}
+HP_PER_BATTALION = 25.0           # an enemy division seen only by its hit points
+
+
+def unit_value(u: dict) -> float:
+    """Offensive value of one of our divisions: battalion weights x strength x organisation."""
+    bats = (u.get("template") or {}).get("battalions") or []
+    base = sum(BATTALION_VALUE.get(b.get("type"), 1.0) * (b.get("count") or 1) for b in bats)
+    if not base:
+        base = ((u.get("strength") or {}).get("current") or 0) / HP_PER_BATTALION
+    st = u.get("strength") or {}
+    ratio = (st.get("current") / st["max"]) if st.get("max") else (st.get("equipment_ratio") or 1.0)
+    org = u.get("organization") or 0
+    return base * max(0.2, min(1.0, ratio)) * (0.5 + 0.5 * min(1.0, org / 60.0))
+
+
+def enemy_value(u: dict) -> float:
+    hp = (u.get("strength") or {}).get("current") or 0
+    org = u.get("organization") or 0
+    return hp / HP_PER_BATTALION * (0.5 + 0.5 * min(1.0, org / 60.0))
+
+
+def is_armor(u: dict) -> bool:
+    return cv.unit_kind(u) == "armor"
+
+
+# ------------------------------------------------------------------ geography
+def own_region(doc: dict, pid) -> int | None:
+    reg = ((doc.get("_ext") or {}).get("topology") or {}).get("region_of_province") or {}
+    r = reg.get(str(pid), reg.get(pid))
+    return int(r) if r is not None else None
+
+
+def sections(doc: dict) -> list[dict]:
+    """Border sections of our land: one per (country, land region). role "offensive" (an enemy
+    at war) or "home_defense" (a likely enemy, or an enemy that is not a primary target, on the
+    home region). Neutral borders are left out (no garrison needed)."""
+    out = []
+    for s in cv.border_sections(doc):
+        if s["role"] == "neutral_no_garrison_needed":
+            continue
+        provs = [p["prov"] for p in s["provinces"]]
+        tag = str(s["enemy"]).split("(")[0]
+        row = {"key": f"{tag}/{s['region']}", "enemy": tag, "region": s["region"], "role": s["role"],
+               "provinces": provs, "divisions_now": s["divisions"], "at_war": "(" not in str(s["enemy"])}
+        row["centre"] = mg.centre(provs)
+        row["axis"] = _axis(provs)
+        out.append(row)
+    return out
+
+
+def _axis(provs: list[int]) -> tuple[float, float]:
+    """Principal direction of a border section (unit vector), to order divisions along it."""
+    pts = [p for p in (mg.xy(x) for x in provs) if p]
+    if len(pts) < 2:
+        return (1.0, 0.0)
+    mx = sum(p[0] for p in pts) / len(pts)
+    my = sum(p[1] for p in pts) / len(pts)
+    sxx = sum((p[0] - mx) ** 2 for p in pts)
+    syy = sum((p[1] - my) ** 2 for p in pts)
+    sxy = sum((p[0] - mx) * (p[1] - my) for p in pts)
+    ang = 0.5 * math.atan2(2 * sxy, sxx - syy)
+    return (math.cos(ang), math.sin(ang))
+
+
+def position_on(sec: dict, pid) -> float:
+    p = mg.xy(pid)
+    c = sec.get("centre")
+    if not p or not c:
+        return 0.0
+    ax = sec["axis"]
+    return (p[0] - c[0]) * ax[0] + (p[1] - c[1]) * ax[1]
+
+
+def distance_to(sec: dict, pid) -> float:
+    p = mg.xy(pid)
+    if not p:
+        return 1e9
+    best = 1e9
+    for q in sec["provinces"]:
+        qq = mg.xy(q)
+        if qq:
+            best = min(best, math.hypot(p[0] - qq[0], p[1] - qq[1]))
+    return best
+
+
+# ------------------------------------------------------------------ forces
+def own_divisions(doc: dict) -> dict[int, dict]:
+    return {u["unit_id"]: u for u in (doc.get("world") or {}).get("own_units", [])}
+
+
+def free_division_ids(doc: dict, pview: dict) -> list[int]:
+    free = pview.get("divisions_not_in_any_army")
+    if free is None:
+        free = [u["unit_id"] for u in (doc.get("world") or {}).get("own_units", [])
+                if (u.get("formation") or {}).get("army_id") is None]
+    return list(free)
+
+
+def defense_need(sec: dict, min_per_province: int | None = None) -> int:
+    k = cv.DEFENSE_MIN if min_per_province is None else min_per_province
+    n = len(sec["provinces"])
+    return k * n + math.ceil(n / DEFENSE_MARGIN_PER)
+
+
+def assign_to_sections(doc: dict, unit_ids: list[int], secs: list[dict]) -> dict[str, list[int]]:
+    """Every division to the border section it stands closest to, on its own land region when
+    that region has a section (an exclave keeps its own troops); defended sections get exactly
+    their need: the weakest nearby divisions stay, the strongest surplus goes to the attack."""
+    units = own_divisions(doc)
+    out: dict[str, list[int]] = {s["key"]: [] for s in secs}
+    if not secs:
+        return out
+    by_region: dict = {}
+    for s in secs:
+        by_region.setdefault(s["region"], []).append(s)
+    offensive = [s for s in secs if s["role"] == "offensive"]
+    for uid in unit_ids:
+        u = units.get(uid) or {}
+        pid = u.get("province_id")
+        route = (u.get("order") or {}).get("path_province_ids") or []
+        where = route[-1] if route else pid
+        cands = by_region.get(own_region(doc, where)) or secs
+        best = min(cands, key=lambda s: distance_to(s, where))
+        out[best["key"]].append(uid)
+    # defended sections: exactly their need
+    main_off = max(offensive, key=lambda s: len(s["provinces"]), default=None)
+    for s in secs:
+        if s["role"] != "home_defense":
+            continue
+        need = defense_need(s)
+        mine = sorted(out[s["key"]], key=lambda i: unit_value(units.get(i) or {}))
+        if len(mine) > need and main_off is not None:
+            keep, spare = mine[:need], mine[need:]
+            out[s["key"]] = keep
+            out[main_off["key"]].extend(spare)
+        elif len(mine) < need:
+            short = need - len(mine)
+            donors = [(distance_to(s, (units.get(i) or {}).get("province_id")), unit_value(units.get(i) or {}), i, k)
+                      for k, ids in out.items() if k != s["key"] and _role(secs, k) == "offensive"
+                      for i in ids]
+            donors.sort()
+            for _, _, i, k in donors[:short]:
+                out[k].remove(i)
+                out[s["key"]].append(i)
+    return out
+
+
+def _role(secs, key):
+    return next((s["role"] for s in secs if s["key"] == key), None)
+
+
+def split_into_armies(doc: dict, sec: dict, unit_ids: list[int]) -> list[list[int]]:
+    """Contiguous stretches of the section, at most ARMY_MAX divisions each, sizes balanced:
+    an army built from neighbours starts fighting days earlier than one gathered from all over
+    (exams 5, 6, 10)."""
+    if not unit_ids:
+        return []
+    units = own_divisions(doc)
+    order = sorted(unit_ids, key=lambda i: position_on(sec, (units.get(i) or {}).get("province_id")))
+    n = math.ceil(len(order) / ARMY_MAX)
+    size = math.ceil(len(order) / n)
+    return [order[k:k + size] for k in range(0, len(order), size)]
+
+
+# ------------------------------------------------------------------ leaders
+def leader_scores(doc: dict) -> dict[int, dict]:
+    out = {}
+    for l in (doc.get("world") or {}).get("leaders", []):
+        a, d, p, g, s = (l.get(k) or 0 for k in ("attack", "defense", "planning", "logistics", "skill"))
+        traits = set(l.get("traits") or [])
+        out[l["leader_id"]] = {
+            "attack": 2 * a + 1.5 * p + g + 0.5 * d + s,
+            "defense": 2 * d + p + g + s,
+            # a field marshal passes half of his skills to every army; "brilliant_strategist"
+            # opens the aggressive_assaulter trait
+            "marshal": a + d + p + g + 2 * s + (2 if "brilliant_strategist" in traits else 0),
+            "armor": bool(traits & {"armor_officer", "panzer_leader", "panzer_expert"}),
+            "name": l.get("name")}
+    return out
+
+
+# ------------------------------------------------------------------ enemy and targets
+def key_targets(doc: dict, tag: str) -> list[dict]:
+    return [k for k in (((doc.get("_ext") or {}).get("topology") or {}).get("key_targets") or [])
+            if k.get("owner") == tag]
+
+
+def capital_proxy(doc: dict, tag: str, world=None) -> int | None:
+    """The enemy's capital, else its most valuable province (most victory points)."""
+    if world is not None:
+        try:
+            cap = world.capital(tag)
+            if cap:
+                return cap
+        except Exception:
+            pass
+    kt = key_targets(doc, tag)
+    if not kt:
+        return None
+    best = max(kt, key=lambda k: (k["victory_points"], -k.get("hops_from_our_land", 99)))
+    return best["province_id"]
+
+
+def deep_point(front_provs: list[int], capital: int, depth: float = DEEP_TARGET_DEPTH):
+    c = mg.centre(front_provs)
+    k = mg.xy(capital)
+    if not c or not k:
+        return None
+    return (k[0] + (k[0] - c[0]) * depth, k[1] + (k[1] - c[1]) * depth)
+
+
+def nearest_enemy_province(point, is_enemy, limit: int = 400) -> int | None:
+    """The land province of the enemy closest to a map point (candidates by distance)."""
+    if point is None:
+        return None
+    rows = []
+    for pid_s, row in mg.table().items():
+        if row[3] != "land":
+            continue
+        rows.append(((row[0] - point[0]) ** 2 + (row[1] - point[1]) ** 2, int(pid_s)))
+    rows.sort()
+    for _, pid in rows[:limit]:
+        if is_enemy(pid):
+            return pid
+    return None
+
+
+def deep_target(doc: dict, front_provs: list[int], tag: str, world) -> dict | None:
+    cap = capital_proxy(doc, tag, world)
+    if cap is None:
+        return None
+    pt = deep_point(front_provs, cap)
+    tgt = nearest_enemy_province(pt, lambda p: world.controller_tag(p) == tag)
+    if tgt is None:
+        return None
+    return {"target": tgt, "capital": cap, "point": [round(pt[0], 1), round(pt[1], 1)],
+            "depth": DEEP_TARGET_DEPTH}
+
+
+# ------------------------------------------------------------------ force ratio
+def force_ratio(doc: dict, tag: str, our_ids: list[int], world=None) -> dict:
+    """Our divisions facing `tag` against the enemy's. Enemy strength: its whole army if the
+    world adapter can count it (what a player reads in the country view), else the divisions
+    seen near our border."""
+    units = own_divisions(doc)
+    ours = [units[i] for i in our_ids if i in units]
+    our_val = sum(unit_value(u) for u in ours)
+    seen = [u for u in (doc.get("world") or {}).get("visible_units", [])
+            if (u.get("owner") or {}).get("tag") == tag]
+    row = {"enemy": tag, "our_divisions": len(ours), "our_value": round(our_val, 1),
+           "enemy_seen": len(seen)}
+    enemy_n = None
+    if world is not None:
+        try:
+            enemy_n = world.division_count(tag)
+        except Exception:
+            enemy_n = None
+    if enemy_n:
+        # an enemy division counted but not seen: valued as an average of ours (infantry-like)
+        avg = (our_val / len(ours)) if ours else 9.0
+        seen_val = sum(enemy_value(u) for u in seen)
+        unseen = max(0, enemy_n - len(seen))
+        row.update(enemy_divisions=enemy_n, enemy_value=round(seen_val + unseen * min(avg, 9.0), 1),
+                   source="enemy army count + divisions seen")
+    elif seen:
+        row.update(enemy_divisions=len(seen), enemy_value=round(sum(enemy_value(u) for u in seen), 1),
+                   source="divisions seen only (lower bound)")
+    else:
+        row.update(enemy_divisions=None, enemy_value=None, source="unknown")
+    if row.get("enemy_value"):
+        row["ratio"] = round(our_val / row["enemy_value"], 2)
+    return row
+
+
+def execution_mode(ratio: float | None) -> str:
+    if ratio is None:
+        return "balanced"
+    if ratio >= RUSH_RATIO:
+        return "rush"
+    if ratio >= BALANCED_RATIO:
+        return "balanced"
+    return "careful"
+
+
+# ------------------------------------------------------------------ air
+FIGHTERS = {"fighter", "heavy_fighter", "cv_fighter"}
+GROUND_ATTACK = {"cas", "tac_bomber", "cv_cas"}
+
+
+def air_split(wings: list[dict]) -> dict[str, list[int]]:
+    out = {"air_superiority": [], "cas": []}
+    for w in wings:
+        if not w.get("can_support_army"):
+            continue
+        if w.get("type") in FIGHTERS:
+            out["air_superiority"].append(w["wing_id"])
+        elif w.get("type") in GROUND_ATTACK:
+            out["cas"].append(w["wing_id"])
+    return out
+
+
+# ------------------------------------------------------------------ traits (fixed priority)
+TRAITS_MARSHAL_ATTACK = ["offensive_doctrine", "aggressive_assaulter", "inspirational_leader",
+                         "fast_planner", "logistics_wizard", "organisational_leader", "expert_delegator",
+                         "thorough_planner"]
+TRAITS_MARSHAL_DEFENSE = ["defensive_doctrine", "unyielding_defender", "inspirational_leader",
+                          "logistics_wizard", "organisational_leader", "thorough_planner", "expert_delegator"]
+TRAITS_GENERAL_ARMOR = ["panzer_expert", "combined_arms_expert", "fortress_buster", "adaptable",
+                        "scavenger", "skirmisher"]
+TRAITS_GENERAL_INFANTRY = ["infantry_expert", "fortress_buster", "combined_arms_expert", "adaptable",
+                           "skirmisher", "scavenger"]
+TRAITS_GENERAL_DEFENSE = ["infantry_expert", "ambusher", "adaptable", "camouflage_expert", "scavenger"]
+
+
+def trait_priority(rank: str, role: str, armor_share: float) -> list[str]:
+    if rank == "field_marshal":
+        return TRAITS_MARSHAL_ATTACK if role == "offensive" else TRAITS_MARSHAL_DEFENSE
+    if role != "offensive":
+        return TRAITS_GENERAL_DEFENSE
+    return TRAITS_GENERAL_ARMOR if armor_share >= 0.25 else TRAITS_GENERAL_INFANTRY
+
+
+# ------------------------------------------------------------------ surrender and remaining targets
+def surrender(doc: dict, tag: str) -> dict:
+    return ((doc.get("_ext") or {}).get("surrender") or {}).get(tag) or {}
+
+
+def best_remaining_targets(doc: dict, tag: str, front_provs: list[int], n: int = 5) -> list[dict]:
+    """Victory-point provinces of `tag` still held by it, ranked by surrender gain per distance
+    from this front (vanilla force concentration: value / path cost)."""
+    c = mg.centre(front_provs)
+    rows = []
+    for k in key_targets(doc, tag):
+        p = mg.xy(k["province_id"])
+        d = math.hypot(p[0] - c[0], p[1] - c[1]) if (p and c) else 50.0
+        gain = k.get("surrender_gain_pct") or k["victory_points"]
+        rows.append(dict(k, distance=round(d, 1), score=round(gain / (1.0 + d / 20.0), 3)))
+    rows.sort(key=lambda r: -r["score"])
+    return rows[:n]
+
+
+def armor_share(doc: dict, unit_ids: list[int]) -> float:
+    units = own_divisions(doc)
+    rows = [units[i] for i in unit_ids if i in units]
+    return sum(1 for u in rows if is_armor(u)) / len(rows) if rows else 0.0
+
+
+def kinds(doc: dict, unit_ids: list[int]) -> dict:
+    units = own_divisions(doc)
+    return dict(Counter(cv.unit_kind(units[i]) for i in unit_ids if i in units))
