@@ -252,10 +252,10 @@ def opening(doc: dict, pview: dict, world, state: dict, notes: list) -> list[dic
     for g in groups:
         main = [a for a in g["armies"] if a["section"] == g["main_section"]]
         others = [a for a in g["armies"] if a["section"] != g["main_section"]]
-        orders.append({"type": "front_line", "army_id": "@" + g["ref"], "enemy": g["enemy"],
+        orders.append({"type": "front_line", "remember": False, "army_id": "@" + g["ref"], "enemy": g["enemy"],
                        "reason": "规则：集团军群一条前线，沿本国领土上的整段边境"})
         for a in others:
-            orders.append({"type": "front_line", "army_id": "@" + a["ref"], "enemy": g["enemy"], "section": "near_units",
+            orders.append({"type": "front_line", "remember": False, "army_id": "@" + a["ref"], "enemy": g["enemy"], "section": "near_units",
                            "reason": "规则：另一块领土上的集团军沿它所在的那段边境画自己的前线"})
         if g["role"] != "offensive":
             continue
@@ -346,7 +346,7 @@ def routine(doc: dict, pview: dict, world, state: dict, paths: dict, notes: list
         if not has_front:
             if f["role"] == "offensive" and f["enemy"] not in attack_targets(doc):
                 continue
-            orders.append({"type": "front_line", "army_id": f["id"], "enemy": f["enemy"],
+            orders.append({"type": "front_line", "remember": False, "army_id": f["id"], "enemy": f["enemy"],
                            **({} if f["is_group"] else {"section": "near_units"}),
                            "reason": "规则：没有前线的部队按原作战对象、在它的部队所在的那段边境重画前线"})
             continue
@@ -667,7 +667,7 @@ def _new_armies(doc, pview, table, world, state, notes) -> list[dict]:
     ref = f"N{len(state.get('events', []))}"
     orders = [{"type": "create_army", "ref": ref, "unit_ids": ids, "leader_id": leader,
                "reason": f"规则：{len(ids)} 个不属于任何集团军的师编成新集团军投入进攻"},
-              {"type": "front_line", "army_id": "@" + ref, "enemy": enemy, "section": "near_units",
+              {"type": "front_line", "remember": False, "army_id": "@" + ref, "enemy": enemy, "section": "near_units",
                "reason": "规则：新集团军在它的师所在的那段边境画前线"}]
     main = next((v for k, v in state["targets"].items() if v.get("enemy") == enemy and v.get("how") == "deep"), None)
     if main:

@@ -776,7 +776,7 @@ def apply(order: dict, pview: dict, live: bool = True) -> dict:
     snap_groups = [g for th in snap["theatres"] for g in th["armies"] + th["army_groups"]]
     if t == "front_line":
         return place_front(s, order["army_id"], order["enemy"], order.get("section"), order.get("range_pct"),
-                           units_of.get(order["army_id"], []), live, remember=True)
+                           units_of.get(order["army_id"], []), live, remember=order.get("remember", True))
     if t == "offensive_line":
         a = armies[order["army_id"]]
         front = max(a["fronts"], key=lambda f: f["front_provinces"])
