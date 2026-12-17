@@ -58,7 +58,7 @@ def plan_paths(session) -> dict[int, dict[int, list[int]]]:
     return out
 
 
-def retake_orders(doc: dict, lost: list[int], busy: set) -> list[dict]:
+def retake_orders(doc: dict, lost: list[int], busy: set, per_target: int = RETAKE_DIVISIONS) -> list[dict]:
     """Divisions standing next to a lost home province attack it (any of ours, home defense
     included: they are the ones there)."""
     world = doc.get("world") or {}
@@ -86,13 +86,16 @@ def retake_orders(doc: dict, lost: list[int], busy: set) -> list[dict]:
                 busy.add(uid)  # already attacking it
                 continue
             cands.append((-(u.get("organization") or 0), uid))
-        for _, uid in sorted(cands)[:RETAKE_DIVISIONS]:
+        for _, uid in sorted(cands)[:per_target]:
             out.append({"type": "attack", "unit_id": uid, "target": tgt, "reason": f"规则：夺回本土省份 {tgt}"})
             busy.add(uid)
     return out
 
 
-def decide(input_doc: dict) -> dict:
+def decide(input_doc: dict, hook=None, log_dir: Path = LOG_DIR, tag: str = "规则") -> dict:
+    """One beat of the rule commander. `hook(doc, pview, world, paths, state, busy)` -> (division
+    orders, record): the hybrid commander's questions to the language model, asked before the
+    doctrine runs (its choices go into the rule state)."""
     meta = input_doc.get("meta") or {}
     out = {"orders": [], "alerts": [], "intents": []}
     if meta.get("allow_write") is not True:
@@ -100,18 +103,22 @@ def decide(input_doc: dict) -> dict:
     import live_trial as lt
     import world_live
     s = lt.Session(check_sha=False)
-    state_new = doctrine.load_state(input_doc).get("new_run")
-    reset = _reset_run_tables() if state_new else []
+    state = doctrine.load_state(input_doc)
+    reset = _reset_run_tables() if state.get("new_run") else []
     pview = po.view(input_doc, s)
     world = world_live.LiveWorld(s)
     paths = plan_paths(s)
-    res = doctrine.decide(input_doc, pview, world, paths)
+    doctrine.track_progress(input_doc, state)
+    busy: set = set()
+    raw, hook_rec = hook(input_doc, pview, world, paths, state, busy) if hook else ([], None)
+    res = doctrine.decide(input_doc, pview, world, paths, state=state)
+    state.pop("new_run", None)
     doctrine.save_state(res["state"])
     input_doc["_plan_orders"] = {"orders": res["plan_orders"], "view": pview}
-    # per-division orders: only to retake home provinces the enemy holds
+    # per-division orders: the commander's assaults, and retaking home provinces the enemy holds
     import decide_llm as dl
     lost = dl.home_lost(input_doc)
-    raw = retake_orders(input_doc, lost[:4], set()) if lost else []
+    raw = list(raw) + (retake_orders(input_doc, lost[:4], busy) if lost else [])
     seq = 0
     dropped = []
     for r in raw:
@@ -126,21 +133,30 @@ def decide(input_doc: dict) -> dict:
         seq += 1
         out["orders"].append(cand)
     if out["orders"]:
-        out["intents"].append({"intent_id": "retake-home", "kind": "custom",
+        out["intents"].append({"intent_id": "division-orders", "kind": "custom",
                                "subject": {"unit_ids": sorted({o["subject"]["unit_ids"][0] for o in out["orders"]})},
                                "expands_to_order_seqs": [o["order_seq"] for o in out["orders"]],
-                               "notes": f"规则：夺回被占的本土省份 {lost[:4]}"})
+                               "notes": f"{tag}：集中进攻或夺回被占的本土省份 {lost[:4]}"})
     kinds = {}
     for o in res["plan_orders"]:
         kinds[o["type"]] = kinds.get(o["type"], 0) + 1
-    out["brief"] = {"summary": f"【规则】计划命令 {len(res['plan_orders'])} 条 {kinds}；夺回本土逐师命令 {len(out['orders'])} 条",
+    out["brief"] = {"summary": f"【{tag}】计划命令 {len(res['plan_orders'])} 条 {kinds}；逐师命令 {len(out['orders'])} 条"
+                               + (f"；总司令回答了 {len(hook_rec.get('choices') or {})} 个事件" if hook_rec else ""),
                     "risks": [str(n)[:200] for n in res["notes"] if isinstance(n, dict) and ("warning" in n or "hold" in n)]}
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    log_dir.mkdir(parents=True, exist_ok=True)
+    fronts = []
+    for row in list(pview.get("army_groups") or []) + list(pview.get("armies") or []):
+        fronts.append({"id": row.get("army_id"), "name": row.get("name"),
+                       "fronts": [{"plan": x.get("plan_id"), "exec": x.get("executing"),
+                                   "provinces": x.get("front_provinces"), "divisions": x.get("divisions_on_plan"),
+                                   "lines": [(l.get("path") or [None])[-1] for l in x.get("offensive_lines") or []]}
+                                  for x in row.get("fronts") or []]})
     rec = {"at": datetime.now().isoformat(timespec="seconds"), "game": meta.get("game_time"),
+           "fronts": fronts, "commander": hook_rec,
            "reset_tables": reset, "plan_orders": res["plan_orders"], "notes": res["notes"],
            "unit_orders": out["orders"], "dropped": dropped, "lost_home": lost,
            "state": {k: v for k, v in res["state"].items() if k != "events"},
            "recent_events": res["state"].get("events", [])[-6:]}
-    (LOG_DIR / f"rules_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json").write_text(
+    (log_dir / f"rules_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json").write_text(
         json.dumps(rec, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
     return out

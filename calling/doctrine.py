@@ -18,7 +18,7 @@ earlier in the same beat: "ref" on create_army / create_army_group, "@ref" in ar
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import commander_view as cv
@@ -34,6 +34,13 @@ STALL_DAYS = 10              # an arrow without progress this long gets another 
                              # force concentration drops a target after ~45 days; ours are deep)
 RETARGET_COOLDOWN_H = 72     # no second change of target for the same formation within this
 ASSAULT_DIVISIONS = 6        # divisions sent to retake one lost home province
+CAMPAIGN_STALL_DAYS = 5      # the war against a country counts as stalled when its surrender
+CAMPAIGN_STALL_GAIN = 2.0    # progress rose less than this many points over that many days (rules
+                             # run 1, 2026-12-17: redrawing a deep arrow after 10 days without line
+                             # progress, while the campaign was moving, turned it into a frontal
+                             # attack on the capital and the run stalled; the arrows are now kept)
+MAX_LINES = 3                # arrows per formation at most
+MOPUP_COOLDOWN_H = 96        # one added arrow per formation at most this often
 
 
 # ------------------------------------------------------------------ state
@@ -321,6 +328,10 @@ def routine(doc: dict, pview: dict, world, state: dict, paths: dict, notes: list
                       and f["enemy"] == enemy for u in f["unit_ids"]})
         ratios[enemy] = staff.force_ratio(doc, enemy, ids, world)
         notes.append({"force_ratio": ratios[enemy]})
+    camps = {e: campaign_progress(state, e, now) for e in attack_targets(doc)}
+    notes.append({"campaign": camps})
+    aimed = {l["path"][-1] for f in table.values() for x in f["fronts"]
+             for l in x.get("offensive_lines", []) if l.get("path")}
     for f in table.values():
         if not f["unit_ids"] or not plan_holder(f, table):
             continue
@@ -336,7 +347,8 @@ def routine(doc: dict, pview: dict, world, state: dict, paths: dict, notes: list
             continue
         if f["role"] != "offensive":
             continue
-        orders += _offensive_upkeep(doc, f, world, state, paths, notes, now, ratios.get(f["enemy"]) or {})
+        orders += _offensive_upkeep(doc, f, world, state, paths, notes, now, ratios.get(f["enemy"]) or {},
+                                    camps.get(f["enemy"]) or {}, aimed)
     orders += _traits(doc, pview, table)
     orders += _air(doc, pview, table, state)
     orders += _new_armies(doc, pview, table, world, state, notes)
@@ -347,20 +359,45 @@ def _target_key(f: dict) -> str:
     return "leader:" + str(f.get("leader_id"))
 
 
+def _front_of(doc: dict, f: dict, paths: dict) -> list[int]:
+    return max((p for p in (paths.get(f["id"]) or {}).values() if p), key=len, default=None) or _front_proxy(doc, f)
+
+
+def _defenders_near(doc: dict, pid: int, enemy: str) -> int:
+    near = {pid, *mg.land_neighbours(pid)}
+    return sum(1 for u in (doc.get("world") or {}).get("visible_units") or []
+               if (u.get("owner") or {}).get("tag") == enemy and u.get("province_id") in near)
+
+
+def _vp_targets(doc: dict, world, enemy: str, front: list[int], exclude=(), n: int = 3) -> list[dict]:
+    """Remaining victory-point provinces by surrender gain per distance, discounted by the enemy
+    divisions seen in and next to them (go round a strongly held city, take the weakly held ones)."""
+    out = []
+    for r in staff.best_remaining_targets(doc, enemy, front, n=15):
+        pid = r["province_id"]
+        if pid in exclude or world.controller_tag(pid) != enemy:
+            continue
+        d = _defenders_near(doc, pid, enemy)
+        out.append(dict(r, defenders=d, value=round(r["score"] / (1.0 + d / 4.0), 3)))
+    out.sort(key=lambda r: -r["value"])
+    return out[:n]
+
+
 def _choose_target(doc: dict, f: dict, world, state: dict, paths: dict, exclude=(), prefer: str = "deep") -> dict | None:
     """A deep point past the enemy's most valuable remaining province, seen from this formation's
-    front; after a stalled deep thrust (prefer="victory_points"), the remaining victory-point
-    province with the best surrender gain per distance."""
-    front = max((p for p in (paths.get(f["id"]) or {}).values() if p), key=len, default=None) or _front_proxy(doc, f)
+    front; later in the campaign (prefer="victory_points"), the remaining victory-point province
+    with the best surrender gain per distance and fewest defenders."""
+    front = _front_of(doc, f, paths)
     if not front:
         return None
     if prefer == "deep":
         tgt = staff.deep_target(doc, front, f["enemy"], world)
         if tgt and tgt["target"] not in exclude:
             return dict(tgt, how="deep")
-    for r in staff.best_remaining_targets(doc, f["enemy"], front, n=8):
-        if r["province_id"] not in exclude and world.controller_tag(r["province_id"]) == f["enemy"]:
-            return {"target": r["province_id"], "how": "victory_points", "score": r["score"]}
+    c = _vp_targets(doc, world, f["enemy"], front, exclude, n=1)
+    if c:
+        return {"target": c[0]["province_id"], "how": "victory_points", "score": c[0]["value"],
+                "defenders": c[0]["defenders"]}
     return None
 
 
@@ -400,12 +437,46 @@ def _pocket_in_front(doc: dict, seg: list[int], enemy: str) -> int | None:
     return None
 
 
-def _offensive_upkeep(doc, f, world, state, paths, notes, now, ratio: dict) -> list[dict]:
+def track_progress(doc: dict, state: dict) -> None:
+    """Remember each attack target's surrender progress per beat (the campaign's own measure)."""
+    now = game_time(doc)
+    if now is None:
+        return
+    sur = (doc.get("_ext") or {}).get("surrender") or {}
+    hist = state.setdefault("progress", {})
+    for tag in attack_targets(doc):
+        pct = (sur.get(tag) or {}).get("progress_pct")
+        if pct is None:
+            continue
+        h = hist.setdefault(tag, [])
+        if not h or h[-1][0] != now.isoformat():
+            h.append([now.isoformat(), pct])
+        del h[:-90]
+
+
+def campaign_progress(state: dict, enemy: str, now: datetime | None) -> dict:
+    """Surrender progress gained against `enemy` over the last CAMPAIGN_STALL_DAYS days; stalled
+    below CAMPAIGN_STALL_GAIN points (a drop is a stall too)."""
+    h = (state.get("progress") or {}).get(enemy) or []
+    if now is None or not h:
+        return {"stalled": False, "why": "没有进度记录"}
+    cutoff = now - timedelta(days=CAMPAIGN_STALL_DAYS)
+    old = [pct for t, pct in h if datetime.fromisoformat(t) <= cutoff]
+    if not old:
+        return {"stalled": False, "why": "记录不足", "now": h[-1][1]}
+    gain = round(h[-1][1] - old[-1], 1)
+    return {"stalled": gain < CAMPAIGN_STALL_GAIN, "gain": gain, "days": CAMPAIGN_STALL_DAYS, "now": h[-1][1]}
+
+
+def _offensive_upkeep(doc, f, world, state, paths, notes, now, ratio: dict, camp: dict, aimed: set) -> list[dict]:
+    """Keep each arrow until its target is ours: no redraw while the campaign moves (a redraw
+    costs the plan's preparation and turns a deep thrust into a frontal one). A formation without
+    an arrow gets back the target it had; once the campaign stalls, one more arrow at the best
+    remaining victory-point province, at most every MOPUP_COOLDOWN_H hours."""
     orders = []
     key = _target_key(f)
-    cur = state["targets"].get(key) or {}
+    cur = dict(state["targets"].get(key) or {})
     lines = [l for x in f["fronts"] for l in x.get("offensive_lines", []) if l.get("path")]
-    stale = []
     forced = (state.get("force_target") or {}).pop(key, None)  # the commander's choice (hybrid)
     if forced is not None and world.controller_tag(forced) == f["enemy"]:
         for l in lines:
@@ -418,57 +489,82 @@ def _offensive_upkeep(doc, f, world, state, paths, notes, now, ratio: dict) -> l
         state["targets"][key] = {"target": forced, "enemy": f["enemy"], "set": state["last"], "how": "commander"}
         state["events"].append({"at": state["last"], "kind": "retarget", "formation": f["name"], "target": forced,
                                 "why": "总司令选择"})
+        aimed.add(forced)
         orders.append({"type": "execute", "army_id": f["id"], "on": True, "reason": "总司令：新目标，保持进攻"})
         return orders
+    need_exec = False
+    add = (state.get("force_add") or {}).pop(key, None)  # the commander's choice (hybrid)
+    if add is not None and world.controller_tag(add) == f["enemy"] and add not in {l["path"][-1] for l in lines}:
+        if len(lines) >= MAX_LINES:
+            worst = min(lines, key=lambda l: l.get("no_progress_since") or "9999")
+            orders.append({"type": "delete_offensive_line", "army_id": f["id"], "plan_id": worst["plan_id"],
+                           "reason": f"总司令：箭头已有 {MAX_LINES} 支，删掉停滞最久的一支"})
+            lines = [l for l in lines if l is not worst]
+        orders.append({"type": "offensive_line", "army_id": f["id"], "path": [add],
+                       "reason": f"总司令：加一支箭头打 {add}"})
+        aimed.add(add)
+        cur["mopup"] = state["last"]
+        state["targets"][key] = dict(cur, enemy=f["enemy"])
+        state["events"].append({"at": state["last"], "kind": "add_line", "formation": f["name"], "target": add,
+                                "why": "总司令选择"})
+        need_exec = True
+    lost = []
     for l in lines:
-        tgt = l["path"][-1]
-        holder = world.controller_tag(tgt)
-        # taken by us, or now held by someone else (a third country); an unreadable controller
-        # (None) is not a reason to redraw: a redraw stops the plan and costs its preparation
-        lost = bool(l.get("target_taken")) or (holder is not None and holder != f["enemy"])
-        stalled = False
-        since = l.get("no_progress_since")
-        if since and (l.get("provinces_to_target") or 0) > 0:
-            try:
-                d0 = datetime.strptime(since.split(" ")[0], "%Y-%m-%d")
-                stalled = now is not None and (now - d0).days >= STALL_DAYS
-            except ValueError:
-                stalled = False
-        if lost or (stalled and _hours_between(cur.get("set"), now) >= RETARGET_COOLDOWN_H):
-            stale.append((l, "目标已不在敌方手中" if lost else f"进攻线 {STALL_DAYS} 天没有进展"))
-    bare = [x for x in f["fronts"] if x.get("front_provinces") and not x.get("offensive_lines")]
-    if stale or (bare and not lines) or not lines:
-        exclude = {l["path"][-1] for l, _ in stale}
-        stalled_only = bool(stale) and all("没有进展" in why for _, why in stale)
-        tgt = _choose_target(doc, f, world, state, paths, exclude,
-                             prefer="victory_points" if stalled_only else "deep")
+        holder = world.controller_tag(l["path"][-1])
+        # taken by us, or now held by a third country; an unreadable controller (None) is no reason
+        if l.get("target_taken") or (holder is not None and holder != f["enemy"]):
+            lost.append(l)
+    keep = [l for l in lines if l not in lost]
+    for l in lost:
+        orders.append({"type": "delete_offensive_line", "army_id": f["id"], "plan_id": l["plan_id"],
+                       "reason": f"规则：进攻目标 {l['path'][-1]} 已不在敌方手中"})
+    if not keep and not need_exec:
+        t = cur.get("target")
+        if not lost and t and world.controller_tag(t) == f["enemy"]:
+            tgt, why = {"target": t, "how": cur.get("how") or "kept"}, "前线被游戏重建或箭头消失，沿用本部队原来的目标"
+        else:
+            tgt = _choose_target(doc, f, world, state, paths, exclude=aimed | {l["path"][-1] for l in lost},
+                                 prefer="victory_points" if (lost or cur) else "deep")
+            why = "原目标已拿下" if lost else "没有进攻线"
         if tgt is None:
             notes.append({"warning": f"{f['name']} 找不到新的进攻目标"})
-            return orders
-        for l, why in stale:
-            orders.append({"type": "delete_offensive_line", "army_id": f["id"], "plan_id": l["plan_id"],
-                           "reason": f"规则：{why}，换目标"})
-        orders.append({"type": "offensive_line", "army_id": f["id"], "path": [tgt["target"]],
-                       "reason": f"规则：新的进攻目标 {tgt['target']}（{tgt['how']}）"
-                                 + (f"，原因：{stale[0][1]}" if stale else "")})
-        state["targets"][key] = {"target": tgt["target"], "enemy": f["enemy"], "set": state["last"], "how": tgt["how"]}
-        state["events"].append({"at": state["last"], "kind": "retarget", "formation": f["name"],
-                                "target": tgt["target"], "why": stale[0][1] if stale else "没有进攻线"})
-        need_exec = True
-    else:
-        # a front segment without an arrow (the game split the front after a pocket): aim it at
-        # this formation's own target
-        need_exec = False
-        tgt_id = cur.get("target") or lines[0]["path"][-1]
-        for x in bare:
-            seg = (paths.get(f["id"]) or {}).get(x["plan_id"]) or []
-            pocket = _pocket_in_front(doc, seg, f["enemy"])
-            if pocket:
-                orders.append({"type": "offensive_line", "army_id": f["id"], "front_plan_id": x["plan_id"],
-                               "path": [pocket], "reason": "系统：被拆出的前线段面对包围圈，进攻包围圈"})
-            else:
-                orders.append({"type": "offensive_line", "army_id": f["id"], "front_plan_id": x["plan_id"],
-                               "path": [tgt_id], "reason": "系统：被拆出的前线段补线，指向本部队已有的目标"})
+        else:
+            orders.append({"type": "offensive_line", "army_id": f["id"], "path": [tgt["target"]],
+                           "reason": f"规则：进攻目标 {tgt['target']}（{tgt['how']}），{why}"})
+            aimed.add(tgt["target"])
+            if tgt["target"] != cur.get("target"):
+                state["targets"][key] = dict(cur, target=tgt["target"], enemy=f["enemy"], set=state["last"], how=tgt["how"])
+                state["events"].append({"at": state["last"], "kind": "retarget", "formation": f["name"],
+                                        "target": tgt["target"], "why": why})
+            need_exec = True
+    elif camp.get("stalled") and _hours_between(cur.get("mopup"), now) >= MOPUP_COOLDOWN_H:
+        cands = _vp_targets(doc, world, f["enemy"], _front_of(doc, f, paths) or [], exclude=aimed, n=1)
+        if cands:
+            c = cands[0]
+            if len(keep) >= MAX_LINES:
+                worst = min(keep, key=lambda l: l.get("no_progress_since") or "9999")
+                orders.append({"type": "delete_offensive_line", "army_id": f["id"], "plan_id": worst["plan_id"],
+                               "reason": f"规则：箭头已有 {MAX_LINES} 支，删掉停滞最久的一支"})
+            orders.append({"type": "offensive_line", "army_id": f["id"], "path": [c["province_id"]],
+                           "reason": f"规则：对 {f['enemy']} 的攻势 {camp['days']} 天投降进度只涨了 {camp['gain']} 点，"
+                                     f"加一支箭头打剩下最划算的胜利点 {c['province_id']}"
+                                     f"（胜利点 {c['victory_points']}，附近敌军 {c['defenders']} 个师）"})
+            aimed.add(c["province_id"])
+            state["targets"][key] = dict(cur, mopup=state["last"], enemy=f["enemy"])
+            state["events"].append({"at": state["last"], "kind": "mopup", "formation": f["name"],
+                                    "target": c["province_id"], "why": f"{camp['days']} 天进度 +{camp['gain']}"})
+            need_exec = True
+    # a front segment split off around a pocket: one arrow into the pocket, once per segment
+    done = state.setdefault("pocket_segments", [])
+    for x in f["fronts"]:
+        if not x.get("front_provinces") or x.get("offensive_lines") or x.get("plan_id") in done:
+            continue
+        seg = (paths.get(f["id"]) or {}).get(x["plan_id"]) or []
+        pocket = _pocket_in_front(doc, seg, f["enemy"])
+        if pocket:
+            orders.append({"type": "offensive_line", "army_id": f["id"], "front_plan_id": x["plan_id"],
+                           "path": [pocket], "reason": "规则：被拆出的前线段面对包围圈，进攻包围圈"})
+            done.append(x["plan_id"])
             need_exec = True
     executing = any(x.get("executing") for x in f["fronts"])
     mode = staff.execution_mode(ratio.get("ratio"))
@@ -482,7 +578,7 @@ def _offensive_upkeep(doc, f, world, state, paths, notes, now, ratio: dict) -> l
     attack_ok = ratio.get("ratio") is None or ratio["ratio"] >= staff.OFFENSIVE_MIN_RATIO
     if attack_ok and (need_exec or not executing):
         orders.append({"type": "execute", "army_id": f["id"], "on": True,
-                       "reason": "规则：保持计划执行"})
+                       "reason": "规则：画了新箭头或计划没在执行，执行计划"})
     return orders
 
 
@@ -584,6 +680,7 @@ def decide(doc: dict, pview: dict, world, paths: dict, state: dict | None = None
     """Plan orders of this beat and notes for the record. `state`: the rule state, already loaded
     (and changed by the commander's choices) when the hybrid commander calls."""
     state = state if state is not None else load_state(doc)
+    track_progress(doc, state)
     notes: list = []
     if not pview.get("armies") and staff.free_division_ids(doc, pview):
         orders = opening(doc, pview, world, state, notes)
