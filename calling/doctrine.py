@@ -60,7 +60,10 @@ def load_state(doc: dict) -> dict:
     try:
         st = json.loads(STATE_FILE.read_text(encoding="utf-8"))
         last = datetime.fromisoformat(st["last"])
-        if now is not None and now < last:
+        start = datetime.fromisoformat(st["start"]) if st.get("start") else None
+        # an earlier save, or the start save again (reloaded on the very date a broken run began
+        # and stopped, 2026-12-18: that run's records leaked into the next one)
+        if now is not None and (now < last or (start is not None and now <= start)):
             raise ValueError("an earlier save was loaded: new run")
     except (OSError, ValueError, KeyError, TypeError):
         st = {"start": now.isoformat() if now else None, "by_leader": {}, "targets": {}, "events": [],

@@ -775,6 +775,14 @@ def cmd_tick(args):
                         cur = Session(check_sha=False).unit(unit) or {}
                     except Exception:
                         cur = {}
+                    if kind in ("move", "attack") and dest is not None and (cur.get("path") or [None])[-1] == dest:
+                        # already on its way there: the same order again would cancel and restart the
+                        # march (rules run 3, 1939-08-15..18: a division sent each beat into an empty
+                        # city never arrived, its march reset every day)
+                        executed.append({"order_seq": order["order_seq"], "type": kind, "unit": unit,
+                                         "dest": dest, "ok": True, "stop": "ALREADY_HEADING_THERE",
+                                         "posted": False})
+                        continue
                     if cur.get("path"):
                         crep = run_order("cancel", unit, None, live=True, check_sha=False)
                         executed.append({"order_seq": order["order_seq"], "type": "cancel", "unit": unit,
