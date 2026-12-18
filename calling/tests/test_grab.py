@@ -80,10 +80,34 @@ class GrabTest(unittest.TestCase):
         self.assertEqual(grab.grab_orders(doc, {}, set(), held_everywhere_but(3295)), [])
 
     def test_a_lone_home_division_stays_while_an_enemy_division_stands_next_to_it(self):
-        # 362's only neighbour of ours (3380) holds one division; 3380 also faces 389, 3295, 3324
-        self.assertEqual(grab.grab_orders(fresh(), {}, set(), held_everywhere_but(362)), [])
-        rows = grab.grab_orders(fresh(), {}, set(), held_everywhere_but(362, 389, 3295, 3324))
+        # 362's only neighbour of ours (3380) holds one division; 3380 also faces 389, 3295, 3324;
+        # 3380's neighbour 3351 holds two: without them nobody can take the lone one's place
+        def without_3351():  # a new doc per call: the seen divisions are cached in the doc
+            doc = fresh()
+            doc["world"]["own_units"] = [u for u in doc["world"]["own_units"] if u["province_id"] != 3351]
+            return doc
+        self.assertEqual(grab.grab_orders(without_3351(), {}, set(), held_everywhere_but(362)), [])
+        rows = grab.grab_orders(without_3351(), {}, set(), held_everywhere_but(362, 389, 3295, 3324))
         self.assertIn(362, [r["target"] for r in rows])
+
+    def test_a_lone_home_division_goes_when_a_neighbour_steps_in_for_it(self):
+        doc = fresh()
+        rows = grab.grab_orders(doc, {}, set(), held_everywhere_but(362))
+        where = own_province(doc)
+        self.assertEqual([(r["type"], r["target"]) for r in rows], [("attack", 362), ("move", 3380)])
+        self.assertEqual(where[rows[0]["unit_id"]], 3380)
+        self.assertEqual(where[rows[1]["unit_id"]], 3351)
+        for i, r in enumerate(rows, 1):
+            self.assertEqual(contract.validate_output(
+                {"orders": [dl._to_contract(r, i)], "alerts": [], "intents": []}, doc), [])
+
+    def test_a_province_gives_one_division_per_beat_at_most_down_to_one(self):
+        # 3351 holds two: it may give one to step in, never both
+        doc = fresh()
+        rows = grab.grab_orders(doc, {}, set(), held_everywhere_but(362, 3295))
+        where = own_province(doc)
+        from_3351 = [r for r in rows if where[r["unit_id"]] == 3351]
+        self.assertLessEqual(len(from_3351), 1)
 
     def test_busy_divisions_are_not_used_twice(self):
         live = held_everywhere_but(3295, 279)

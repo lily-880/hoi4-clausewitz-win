@@ -10,7 +10,8 @@ we hold are read live, the capture alone shows only those fighting us.
 
 Generic: only the enemies our offensive sections face, only provinces with victory points, one
 division per city, a home province's only division goes only if no enemy division stands next to
-that province, and a city still not ours GIVE_UP_H after the first try is left to the battle plan
+that province or a division of a neighbouring province holding two or more steps in for it, and a
+city still not ours GIVE_UP_H after the first try is left to the battle plan
 until a week after that try."""
 from __future__ import annotations
 
@@ -32,6 +33,30 @@ def offensive_enemies(doc: dict) -> set[str]:
         return {s["enemy"] for s in staff.sections(doc) if s.get("role") == "offensive"}
     except Exception:
         return set()
+
+
+def _step_in(q: int, by_prov: dict, busy: set, fighting: set) -> tuple[int, int] | None:
+    """A division to take the place of q's only division: from a neighbouring province that keeps
+    at least one after it leaves; the fullest province first, then organisation. (division, its
+    province)"""
+    best = None
+    for r in mg.land_neighbours(q):
+        there = by_prov.get(r) or []
+        if len(there) < 2:
+            continue
+        for u in there:
+            uid = u["unit_id"]
+            if uid in busy or uid in fighting or (u.get("organization") or 0) < MIN_ORG:
+                continue
+            key = (len(there), u.get("organization") or 0)
+            if best is None or key > best[0]:
+                best = (key, uid, r)
+    return (best[1], best[2]) if best else None
+
+
+def _leaves(by_prov: dict, prov: int, uid: int) -> None:
+    """A division ordered away this beat no longer counts where it stands."""
+    by_prov[prov] = [u for u in by_prov.get(prov) or [] if u["unit_id"] != uid]
 
 
 def grab_orders(doc: dict, state: dict, busy: set, world=None) -> list[dict]:
@@ -83,21 +108,36 @@ def grab_orders(doc: dict, state: dict, busy: set, world=None) -> list[dict]:
         pick = None
         for q in mg.land_neighbours(p):
             here = by_prov.get(q) or []
+            filler = None
             if len(here) < 2 and q in home and any(
                     seen.get(n) for n in mg.land_neighbours(q) if n != p and n in held):
-                continue  # its only division, and an enemy division stands next to it
+                # its only division, and an enemy division stands next to it: it goes only if a
+                # division of a neighbouring province holding two or more takes its place (rules
+                # run 3: the lone division of the province next to an empty 10-point city was held
+                # back a day, the city was entered later than in the player's demo)
+                filler = _step_in(q, by_prov, busy, fighting)
+                if filler is None:
+                    continue
             for u in here:
                 uid = u["unit_id"]
                 if uid in busy or uid in fighting or (u.get("organization") or 0) < MIN_ORG:
                     continue
                 key = (len(here), u.get("organization") or 0)
                 if pick is None or key > pick[0]:
-                    pick = (key, uid)
+                    pick = (key, uid, q, filler)
         if pick is None:
             continue
-        out.append({"type": "attack", "unit_id": pick[1], "target": p,
+        _, uid, q, filler = pick
+        out.append({"type": "attack", "unit_id": uid, "target": p,
                     "reason": f"规则：胜利点省份 {p}（{vp[p]} 分）没有守军，派旁边的师占领"})
-        busy.add(pick[1])
+        busy.add(uid)
+        _leaves(by_prov, q, uid)
+        if filler:
+            fid, r = filler
+            out.append({"type": "move", "unit_id": fid, "target": q,
+                        "reason": f"规则：{q} 的唯一守军去占领 {p}，从 {r} 调一个师补位"})
+            busy.add(fid)
+            _leaves(by_prov, r, fid)
         if not first and now:
             tries[str(p)] = now.isoformat()
         if len(out) >= PER_BEAT:
