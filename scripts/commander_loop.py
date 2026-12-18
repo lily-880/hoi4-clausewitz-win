@@ -219,7 +219,12 @@ def main(argv=None) -> int:
                    "target_provinces": counts, "target_surrender_pct": surr, "target_war": war,
                    "orders_ok": sum(1 for e in executed if e.get("ok")),
                    "orders_refused": sum(1 for e in executed if not e.get("ok")),
-                   "halted": tick.get("halted"), "error": tick.get("error") or tick.get("stop"),
+                   "halted": tick.get("halted"),
+                   # the clock not starting is an error too: rules run 3 (2026-12-18) spent two beats at
+                   # 08-14 12h because the unpause key was dropped, and the loop went on as if all was well
+                   "error": tick.get("error") or tick.get("stop") or (
+                       None if ((tick.get("clock") or {}).get("run") or "OK") == "OK"
+                       else f"CLOCK_RUN_{(tick.get('clock') or {}).get('run')}"),
                    "seconds": round(time.time() - t0), "summary": (tick.get("brief_summary") or "")[:300],
                    "key_moments": moments}
             with PROGRESS.open("a", encoding="utf-8") as f:

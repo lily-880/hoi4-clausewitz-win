@@ -95,6 +95,45 @@ class LiveWorld:
                 n += n2
         return n
 
+    def _division_ptrs(self, tag: str) -> list[int]:
+        """The country's divisions (CArmy objects of its theatres' division lists)."""
+        idx = self.index(tag)
+        if idx is None:
+            return []
+        co = self.s.countries()[idx]
+        if not _ptr(co):
+            return []
+        out = []
+        data, cap, size = struct.unpack("<QII", self.p.read(co + 0x168, 16))
+        if not (0 <= size <= cap <= 64) or (size and not _ptr(data)):
+            return []
+        for k in range(size):
+            th = self.q(data + 8 * k)
+            if not _ptr(th):
+                continue
+            d2, c2, n2 = struct.unpack("<QII", self.p.read(th + 0x68, 16))
+            if 0 < n2 <= c2 <= 5000 and _ptr(d2):
+                out += [a for a in struct.unpack("<" + "Q" * n2, self.p.read(d2, n2 * 8)) if _ptr(a)]
+        return out
+
+    def divisions_in(self, tag: str, provinces) -> dict[int, int]:
+        """How many of the country's divisions stand in each of the given provinces (CArmy +0x28
+        = province, as live_input reads it). Fog: a player sees the units in the provinces next to
+        its own front (their stacks are drawn there), so callers pass only provinces that touch
+        ground we hold; deeper provinces stay as unknown as before."""
+        want = set(provinces)
+        out: dict[int, int] = {}
+        if not want:
+            return out
+        for a in self._division_ptrs(tag):
+            try:
+                pid = struct.unpack("<I", self.p.read(a + 0x28, 4))[0]
+            except Exception:
+                continue
+            if pid in want:
+                out[pid] = out.get(pid, 0) + 1
+        return out
+
     def capital(self, tag: str):
         return None
 

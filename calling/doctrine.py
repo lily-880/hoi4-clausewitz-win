@@ -368,10 +368,34 @@ def _front_of(doc: dict, f: dict, paths: dict) -> list[int]:
     return max((p for p in (paths.get(f["id"]) or {}).values() if p), key=len, default=None) or _front_proxy(doc, f)
 
 
-def _defenders_near(doc: dict, pid: int, enemy: str) -> int:
-    near = {pid, *mg.land_neighbours(pid)}
-    return sum(1 for u in (doc.get("world") or {}).get("visible_units") or []
-               if (u.get("owner") or {}).get("tag") == enemy and u.get("province_id") in near)
+def front_seen(doc: dict, world, enemy: str) -> dict[int, int]:
+    """Enemy divisions per province as a player sees them: those fighting us (the capture shows
+    only these) anywhere, and every stack standing next to ground we hold (the map draws them
+    across the front; read live: on 1939-08-14 the capture showed none of the 37 divisions on the
+    Polish border, the user's screenshots show their stacks). Deeper provinces stay unknown."""
+    cache = doc.setdefault("_front_seen", {})
+    if enemy in cache:
+        return cache[enemy]
+    out: dict[int, int] = {}
+    for u in (doc.get("world") or {}).get("visible_units") or []:
+        if (u.get("owner") or {}).get("tag") == enemy:
+            out[u.get("province_id")] = out.get(u.get("province_id"), 0) + 1
+    border = [e["province_id"] for e in (doc.get("_ext") or {}).get("enemy_border") or []
+              if (e.get("controller") or {}).get("tag") == enemy]
+    reader = getattr(world, "divisions_in", None)
+    if reader and border:
+        try:
+            for pid, n in reader(enemy, border).items():
+                out[pid] = max(out.get(pid, 0), n)
+        except Exception:
+            pass
+    cache[enemy] = out
+    return out
+
+
+def _defenders_near(doc: dict, pid: int, enemy: str, world=None) -> int:
+    seen = front_seen(doc, world, enemy)
+    return sum(seen.get(q, 0) for q in {pid, *mg.land_neighbours(pid)})
 
 
 def _vp_targets(doc: dict, world, enemy: str, front: list[int], exclude=(), n: int = 3) -> list[dict]:
@@ -382,7 +406,7 @@ def _vp_targets(doc: dict, world, enemy: str, front: list[int], exclude=(), n: i
         pid = r["province_id"]
         if pid in exclude or world.controller_tag(pid) != enemy:
             continue
-        d = _defenders_near(doc, pid, enemy)
+        d = _defenders_near(doc, pid, enemy, world)
         out.append(dict(r, defenders=d, value=round(r["score"] / (1.0 + d / 4.0), 3)))
     out.sort(key=lambda r: -r["value"])
     return out[:n]

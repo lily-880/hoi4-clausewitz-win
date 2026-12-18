@@ -588,7 +588,9 @@ def set_clock(want_run: bool) -> dict:
     # Background only (user rule 2026-11-25: never bring the game to the front).
     # A posted space is ignored while the console is open; that is a FAILED, never a
     # reason to fall back to SetForegroundWindow + SendInput.
-    methods = ["post"] if want_run else ["post"] * 6
+    # a posted space can be dropped (rules run 3, 2026-12-18 02:11: twice in a row, the next one by
+    # hand went through): press again while the flag still says otherwise, a few times
+    methods = ["post"] * 3 if want_run else ["post"] * 6
     for m in methods:
         _press_space(s.pid, m)
         for _ in range(40):

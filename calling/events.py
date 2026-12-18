@@ -51,22 +51,15 @@ def _lines(f: dict) -> list[int]:
     return [l["path"][-1] for x in f["fronts"] for l in x.get("offensive_lines", []) if l.get("path")]
 
 
-def _enemy_seen(doc: dict, enemy: str) -> dict[int, int]:
-    out: dict[int, int] = {}
-    for u in (doc.get("world") or {}).get("visible_units") or []:
-        if (u.get("owner") or {}).get("tag") == enemy:
-            out[u.get("province_id")] = out.get(u.get("province_id"), 0) + 1
-    return out
-
-
 def _vp_text(c: dict) -> str:
     return (f"{c['province_id']}（胜利点 {c['victory_points']}，拿下后投降进度 +{c.get('surrender_gain_pct')}%，"
             f"附近敌军 {c['defenders']} 个师，离前线中心约 {c['distance']:.0f} 个地图单位）")
 
 
-def _gaps(doc: dict, enemy: str) -> list[list[int]]:
-    """Runs of at least GAP_MIN enemy border provinces, side by side, with no defender seen."""
-    seen = _enemy_seen(doc, enemy)
+def _gaps(doc: dict, enemy: str, world=None) -> list[list[int]]:
+    """Runs of at least GAP_MIN enemy border provinces, side by side, with no defender seen
+    (doctrine.front_seen: the stacks next to our ground are read live, as a player sees them)."""
+    seen = doctrine.front_seen(doc, world, enemy)
     border = {e["province_id"] for e in (doc.get("_ext") or {}).get("enemy_border", [])
               if (e.get("controller") or {}).get("tag") == enemy}
     empty = {p for p in border if not seen.get(p)}
@@ -124,7 +117,7 @@ def detect(doc: dict, pview: dict, world, state: dict, paths: dict) -> list[dict
                            "facts": {"主力": main["name"], "现有箭头": _lines(main), "主力各师状态": _use(pview, main["id"])},
                            "options": opts, "default": 0})
         # 2. a gap in the enemy line
-        for g in _gaps(doc, enemy)[:1]:
+        for g in _gaps(doc, enemy, world)[:1]:
             if not _cool(state, f"gap:{enemy}", now):
                 break
             vps = doctrine._vp_targets(doc, world, enemy, g, exclude=aimed, n=2)

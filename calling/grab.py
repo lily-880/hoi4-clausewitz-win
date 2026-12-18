@@ -1,14 +1,17 @@
 """Seize empty victory points: per-division orders the rule commander adds to its battle plans.
 
-An enemy province worth victory points, next to our divisions, where no enemy unit is seen and
-no battle is going on, is entered by one fresh division standing next to it. The battle plan can
-leave such a city alone for days (rules run 2, 2026-12-17: a 10-point city next to two idle
-divisions for a week, while the user's demo had taken it on the first evening).
+An enemy province worth victory points, next to our divisions, with no enemy division in it and
+no battle going on, is entered by one fresh division standing next to it. The battle plan can
+leave such a city alone for days (rules run 2, 2026-12-17: a 10-point city, empty at the start,
+next to our divisions for a week), while the user's demo had taken it on the first evening.
+
+Enemy divisions are counted as a player sees them (doctrine.front_seen): the stacks next to ground
+we hold are read live, the capture alone shows only those fighting us.
 
 Generic: only the enemies our offensive sections face, only provinces with victory points, one
-division per city, never the last division of a home province, and a city that is still not ours
-GIVE_UP_H after the first try is left to the battle plan (it was not empty after all) until a
-week after that try."""
+division per city, a home province's only division goes only if no enemy division stands next to
+that province, and a city still not ours GIVE_UP_H after the first try is left to the battle plan
+until a week after that try."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -31,11 +34,12 @@ def offensive_enemies(doc: dict) -> set[str]:
         return set()
 
 
-def grab_orders(doc: dict, state: dict, busy: set) -> list[dict]:
+def grab_orders(doc: dict, state: dict, busy: set, world=None) -> list[dict]:
     """Rows in decide_llm's per-division format ({"type": "attack", "unit_id", "target", "reason"}).
     `state["grabs"]` keeps the first try per city; `busy` (division ids) is shared with the other
-    per-division orders of the beat and updated."""
-    world = doc.get("world") or {}
+    per-division orders of the beat and updated. `world`: the live reader (None offline: only the
+    divisions fighting us are known then)."""
+    w = doc.get("world") or {}
     me = ((doc.get("meta") or {}).get("player_country") or {}).get("index")
     now = doctrine.game_time(doc)
     enemies = offensive_enemies(doc)
@@ -47,16 +51,19 @@ def grab_orders(doc: dict, state: dict, busy: set) -> list[dict]:
             vp[k["province_id"]] = int(k.get("victory_points") or 0)
     held = {e["province_id"]: (e.get("controller") or {}).get("tag")
             for e in (doc.get("_ext") or {}).get("enemy_border") or []}
-    seen = {v.get("province_id") for v in world.get("visible_units") or []}
-    battle_at = {c.get("province_id") for c in world.get("combats") or []}
+    seen: dict[int, int] = {}
+    for tag in set(held.values()) - {None}:  # every enemy next to us, for the home-defender check
+        for pid, n in doctrine.front_seen(doc, world, tag).items():
+            seen[pid] = seen.get(pid, 0) + n
+    battle_at = {c.get("province_id") for c in w.get("combats") or []}
     fighting: set = set()
-    for c in world.get("combats") or []:
+    for c in w.get("combats") or []:
         fighting.update(c.get("attacker_unit_ids") or [])
         fighting.update(c.get("defender_unit_ids") or [])
-    home = {p["province_id"] for p in world.get("provinces") or []
+    home = {p["province_id"] for p in w.get("provinces") or []
             if (p.get("owner") or {}).get("index") == me}
     by_prov: dict[int, list[dict]] = {}
-    for u in world.get("own_units") or []:
+    for u in w.get("own_units") or []:
         by_prov.setdefault(u.get("province_id"), []).append(u)
     tries = state.setdefault("grabs", {})
     for key in list(tries):  # taken, or no longer next to us: forget
@@ -64,7 +71,7 @@ def grab_orders(doc: dict, state: dict, busy: set) -> list[dict]:
             tries.pop(key)
     out: list[dict] = []
     for p in sorted((p for p, tag in held.items() if tag in enemies and vp.get(p, 0) > 0), key=lambda p: -vp[p]):
-        if p in seen or p in battle_at:
+        if seen.get(p) or p in battle_at:
             continue
         first = tries.get(str(p))
         if first and now:
@@ -76,8 +83,9 @@ def grab_orders(doc: dict, state: dict, busy: set) -> list[dict]:
         pick = None
         for q in mg.land_neighbours(p):
             here = by_prov.get(q) or []
-            if len(here) < 2 and q in home:
-                continue  # never leave a home province empty
+            if len(here) < 2 and q in home and any(
+                    seen.get(n) for n in mg.land_neighbours(q) if n != p and n in held):
+                continue  # its only division, and an enemy division stands next to it
             for u in here:
                 uid = u["unit_id"]
                 if uid in busy or uid in fighting or (u.get("organization") or 0) < MIN_ORG:
@@ -88,7 +96,7 @@ def grab_orders(doc: dict, state: dict, busy: set) -> list[dict]:
         if pick is None:
             continue
         out.append({"type": "attack", "unit_id": pick[1], "target": p,
-                    "reason": f"规则：胜利点省份 {p}（{vp[p]} 分）没看到守军，派旁边的师占领"})
+                    "reason": f"规则：胜利点省份 {p}（{vp[p]} 分）没有守军，派旁边的师占领"})
         busy.add(pick[1])
         if not first and now:
             tries[str(p)] = now.isoformat()

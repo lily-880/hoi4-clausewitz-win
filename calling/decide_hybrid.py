@@ -233,7 +233,7 @@ def unit_orders(doc: dict, state: dict, world, now: datetime | None, lost: list[
                                               "reason": "总司令选择"} for a in live], busy)
         rows += more
         report += rep
-    rows += grab.grab_orders(doc, state, busy)  # empty enemy cities next to us
+    rows += grab.grab_orders(doc, state, busy, world)  # empty enemy cities next to us
     return rows, report
 
 
@@ -324,7 +324,8 @@ def decide(input_doc: dict) -> dict:
                                "subject": {"unit_ids": sorted({o["subject"]["unit_ids"][0] for o in orders})},
                                "expands_to_order_seqs": [o["order_seq"] for o in orders],
                                "notes": "夺回本土、总司令选择的集中进攻、占领无人防守的胜利点"})
-    out["brief"] = {"summary": _summary(rec, orders),
+    out["brief"] = {"game_time": meta.get("game_time"), "stance_applied": "作战计划为主，逐师命令补充",
+                    "summary": _summary(rec, orders),
                     "risks": [str(n)[:200] for n in rec["notes"] if isinstance(n, dict) and ("warning" in n or "hold" in n)]}
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     log = {"at": datetime.now().isoformat(timespec="seconds"), "game": meta.get("game_time"), "reset_tables": reset,

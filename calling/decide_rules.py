@@ -131,7 +131,7 @@ def decide(input_doc: dict, hook=None, log_dir: Path = LOG_DIR, tag: str = "规�
     import decide_llm as dl
     lost = dl.home_lost(input_doc)
     raw = list(raw) + (retake_orders(input_doc, lost[:4], busy) if lost else [])
-    raw += grab.grab_orders(input_doc, res["state"], busy)
+    raw += grab.grab_orders(input_doc, res["state"], busy, world)
     doctrine.save_state(res["state"])
     input_doc["_plan_orders"] = {"orders": res["plan_orders"], "view": pview}
     seq = 0
@@ -155,7 +155,10 @@ def decide(input_doc: dict, hook=None, log_dir: Path = LOG_DIR, tag: str = "规�
     kinds = {}
     for o in res["plan_orders"]:
         kinds[o["type"]] = kinds.get(o["type"], 0) + 1
-    out["brief"] = {"summary": f"【{tag}】计划命令 {len(res['plan_orders'])} 条 {kinds}；逐师命令 {len(out['orders'])} 条"
+    # game_time and stance_applied are required by the output contract: without them every
+    # per-division order of the beat was refused (rules run 3, 2026-12-18)
+    out["brief"] = {"game_time": meta.get("game_time"), "stance_applied": "作战计划为主，逐师命令补充",
+                    "summary": f"【{tag}】计划命令 {len(res['plan_orders'])} 条 {kinds}；逐师命令 {len(out['orders'])} 条"
                                + (f"；总司令回答了 {len(hook_rec.get('choices') or {})} 个事件" if hook_rec else ""),
                     "risks": [str(n)[:200] for n in res["notes"] if isinstance(n, dict) and ("warning" in n or "hold" in n)]}
     log_dir.mkdir(parents=True, exist_ok=True)

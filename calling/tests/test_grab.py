@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Offline tests for grab.py (seizing empty victory points) on the opening capture of the 1939
-campaign (research/rules_fixtures/start_0814_capture.json). No game."""
+"""Offline tests for grab.py (seizing empty victory points) and doctrine.front_seen on the opening
+capture of the 1939 campaign (research/rules_fixtures/start_0814_capture.json), with a fake live
+reader for the enemy divisions next to our ground. No game."""
 from __future__ import annotations
 
 import copy
@@ -14,12 +15,29 @@ sys.path[:0] = [str(ROOT / "calling"), str(ROOT / "scripts")]
 
 import decide_llm as dl  # noqa: E402
 import decide_v0  # noqa: E402
+import doctrine  # noqa: E402
 import generalissimo_output as contract  # noqa: E402
 import grab  # noqa: E402
 import map_geometry as mg  # noqa: E402
 
 FIX = ROOT / "research" / "rules_fixtures"
 BASE = decide_v0.load_input(FIX / "start_0814_capture.json", None, True)
+BORDER = [e["province_id"] for e in BASE["_ext"]["enemy_border"] if e["controller"]["tag"] == "POL"]
+
+
+class FakeLive:
+    """Enemy divisions per province, as world_live.LiveWorld.divisions_in answers."""
+
+    def __init__(self, counts: dict[int, int]):
+        self.counts = counts
+        self.asked: set = set()
+
+    def divisions_in(self, tag, provinces):
+        self.asked |= set(provinces)
+        return {p: self.counts[p] for p in provinces if self.counts.get(p)}
+
+    def controller_tag(self, pid):
+        return None
 
 
 def fresh():
@@ -28,78 +46,85 @@ def fresh():
     return doc
 
 
-def vp_cities(doc):
-    """Enemy border provinces of an offensive enemy that are worth victory points."""
-    import staff
-    enemies = grab.offensive_enemies(doc)
-    vp = {k["province_id"] for t in enemies for k in staff.key_targets(doc, t) if k.get("victory_points")}
-    return [e["province_id"] for e in doc["_ext"]["enemy_border"]
-            if e["controller"]["tag"] in enemies and e["province_id"] in vp]
+def held_everywhere_but(*empty):
+    """Every Polish border province holds a division except the given ones."""
+    return FakeLive({p: 1 for p in BORDER if p not in empty})
+
+
+def own_province(doc):
+    return {u["unit_id"]: u["province_id"] for u in doc["world"]["own_units"]}
 
 
 class GrabTest(unittest.TestCase):
-    def test_empty_cities_are_entered_by_one_division_each(self):
+    def test_an_empty_city_is_entered_by_one_division_next_to_it(self):
         doc = fresh()
         state: dict = {}
-        rows = grab.grab_orders(doc, state, set())
-        self.assertTrue(rows)
-        targets = [r["target"] for r in rows]
-        self.assertEqual(len(targets), len(set(targets)))
-        self.assertEqual(len({r["unit_id"] for r in rows}), len(rows))
-        own = {u["unit_id"]: u["province_id"] for u in doc["world"]["own_units"]}
-        for r in rows:
-            self.assertIn(r["target"], vp_cities(doc))
-            self.assertIn(own[r["unit_id"]], mg.land_neighbours(r["target"]))
-            self.assertIn(str(r["target"]), state["grabs"])
-        orders = []
-        for r in rows:  # every row is a valid order of the output contract
-            orders.append(dl._to_contract(r, len(orders) + 1))
-            self.assertEqual(contract.validate_output({"orders": orders, "alerts": [], "intents": []}, doc), [])
+        rows = grab.grab_orders(doc, state, set(), held_everywhere_but(3295))
+        self.assertEqual([r["target"] for r in rows], [3295])
+        self.assertIn(own_province(doc)[rows[0]["unit_id"]], mg.land_neighbours(3295))
+        self.assertIn("3295", state["grabs"])
+        order = dl._to_contract(rows[0], 1)  # a valid order of the output contract
+        self.assertEqual(contract.validate_output({"orders": [order], "alerts": [], "intents": []}, doc), [])
 
-    def test_a_seen_defender_or_a_battle_keeps_the_division_home(self):
-        doc = fresh()
-        first = grab.grab_orders(fresh(), {}, set())[0]
-        doc["world"].setdefault("visible_units", []).append(
-            {"unit_id": 999999, "province_id": first["target"], "owner": {"tag": "POL"}})
-        self.assertNotIn(first["target"], [r["target"] for r in grab.grab_orders(doc, {}, set())])
+    def test_held_cities_are_left_to_the_battle_plan(self):
+        self.assertEqual(grab.grab_orders(fresh(), {}, set(), held_everywhere_but()), [])
+
+    def test_a_battle_or_a_division_fighting_us_keeps_the_division_home(self):
         doc = fresh()
         doc["world"].setdefault("combats", []).append(
-            {"province_id": first["target"], "attacker_unit_ids": [], "defender_unit_ids": []})
-        self.assertNotIn(first["target"], [r["target"] for r in grab.grab_orders(doc, {}, set())])
-
-    def test_busy_divisions_and_lone_home_defenders_stay(self):
+            {"province_id": 3295, "attacker_unit_ids": [], "defender_unit_ids": []})
+        self.assertEqual(grab.grab_orders(doc, {}, set(), held_everywhere_but(3295)), [])
         doc = fresh()
-        rows = grab.grab_orders(doc, {}, set())
+        doc["world"].setdefault("visible_units", []).append(
+            {"unit_id": 999999, "province_id": 3295, "owner": {"tag": "POL"}})
+        self.assertEqual(grab.grab_orders(doc, {}, set(), held_everywhere_but(3295)), [])
+
+    def test_a_lone_home_division_stays_while_an_enemy_division_stands_next_to_it(self):
+        # 362's only neighbour of ours (3380) holds one division; 3380 also faces 389, 3295, 3324
+        self.assertEqual(grab.grab_orders(fresh(), {}, set(), held_everywhere_but(362)), [])
+        rows = grab.grab_orders(fresh(), {}, set(), held_everywhere_but(362, 389, 3295, 3324))
+        self.assertIn(362, [r["target"] for r in rows])
+
+    def test_busy_divisions_are_not_used_twice(self):
+        live = held_everywhere_but(3295, 279)
+        rows = grab.grab_orders(fresh(), {}, set(), live)
         busy = {r["unit_id"] for r in rows}
-        again = grab.grab_orders(fresh(), {}, set(busy))
+        again = grab.grab_orders(fresh(), {}, set(busy), live)
         self.assertFalse(busy & {r["unit_id"] for r in again})
-        me = doc["meta"]["player_country"]["index"]
-        home = {p["province_id"] for p in doc["world"]["provinces"] if (p.get("owner") or {}).get("index") == me}
-        count: dict = {}
-        for u in doc["world"]["own_units"]:
-            count[u["province_id"]] = count.get(u["province_id"], 0) + 1
-        own = {u["unit_id"]: u["province_id"] for u in doc["world"]["own_units"]}
-        for r in rows + again:
-            p = own[r["unit_id"]]
-            self.assertFalse(p in home and count[p] < 2, f"division {r['unit_id']} was alone in home province {p}")
 
     def test_a_city_that_resists_is_left_to_the_plan_then_tried_again_a_week_later(self):
         doc = fresh()
-        state: dict = {}
-        target = grab.grab_orders(doc, state, set())[0]["target"]
-        now = grab.doctrine.game_time(doc)
+        now = doctrine.game_time(doc)
         for hours, tried in ((24, True), (grab.GIVE_UP_H + 1, False), (grab.RETRY_H + 1, True)):
-            st = {"grabs": {str(target): (now - timedelta(hours=hours)).isoformat()}}
-            got = target in [r["target"] for r in grab.grab_orders(fresh(), st, set())]
+            st = {"grabs": {"3295": (now - timedelta(hours=hours)).isoformat()}}
+            got = 3295 in [r["target"] for r in grab.grab_orders(fresh(), st, set(), held_everywhere_but(3295))]
             self.assertEqual(got, tried, f"{hours} h after the first try")
 
-    def test_defensive_enemies_are_not_grabbed(self):
+    def test_only_enemies_we_attack(self):
         doc = fresh()
         enemies = grab.offensive_enemies(doc)
-        self.assertTrue(enemies)
-        for r in grab.grab_orders(doc, {}, set()):
+        self.assertEqual(enemies, {"POL"})
+        for r in grab.grab_orders(doc, {}, set(), held_everywhere_but(3295, 279)):
             tag = next(e["controller"]["tag"] for e in doc["_ext"]["enemy_border"] if e["province_id"] == r["target"])
             self.assertIn(tag, enemies)
+
+
+class FrontSeenTest(unittest.TestCase):
+    def test_live_stacks_next_to_our_ground_and_nothing_deeper(self):
+        doc = fresh()
+        deep = 3544  # a province far behind the border
+        live = FakeLive({BORDER[0]: 2, BORDER[1]: 1, deep: 5})
+        seen = doctrine.front_seen(doc, live, "POL")
+        self.assertEqual(seen.get(BORDER[0]), 2)
+        self.assertEqual(seen.get(BORDER[1]), 1)
+        self.assertNotIn(deep, seen)
+        self.assertTrue(live.asked <= set(BORDER))
+
+    def test_without_a_live_reader_only_the_divisions_fighting_us(self):
+        doc = fresh()
+        doc["world"].setdefault("visible_units", []).append(
+            {"unit_id": 999999, "province_id": BORDER[2], "owner": {"tag": "POL"}})
+        self.assertEqual(doctrine.front_seen(doc, None, "POL"), {BORDER[2]: 1})
 
 
 if __name__ == "__main__":
