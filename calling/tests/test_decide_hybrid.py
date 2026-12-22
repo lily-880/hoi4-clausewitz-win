@@ -99,7 +99,7 @@ class Hybrid(unittest.TestCase):
         def ask(situation, questions):
             self.calls.append(questions)
             return {"reply": answer(questions) if callable(answer) else answer}
-        rec = dh.decide_core(doc, pview, FakeWorld(doc), {}, state, ask, [])
+        rec = dh.decide_core(doc, pview, FakeWorld(doc), {}, state, ask)
         return doc, state, rec
 
     def test_opening_is_rules_only(self):
@@ -196,13 +196,14 @@ class Hybrid(unittest.TestCase):
             q = next(q for q in qs if q["id"] == "cut")
             opt = next(o for o in q["options"] if o["effect"]["kind"] == kind)
             return {"reply": {"choices": [{"event_id": "cut", "option": opt["id"], "reason": "测试"}]}}
-        rec = dh.decide_core(doc, pview, SeeingWorld(doc), {}, state, ask, [])
+        rec = dh.decide_core(doc, pview, SeeingWorld(doc), {}, state, ask)
         return next((q for q in questions if q["id"] == "cut"), None), state, rec
 
     def test_the_chosen_encirclement_is_worked_on_and_kept(self):
         q, state, rec = self.beat_with_cuts("cut")
         self.assertEqual(q["options"][0]["effect"], {"kind": "keep"})
         self.assertIn("切断", q["options"][0]["text"])
+        self.assertTrue(any("补给枢纽" in c for c in q["facts"]["剩下的城市"]))  # the state of the railways near a big city
         chosen = next(o for o in q["options"] if o["effect"]["kind"] == "cut")["effect"]["cut"]
         op = state["operation"]
         self.assertEqual((op["cut"], op["by"]), (chosen, "commander"))
@@ -211,7 +212,7 @@ class Hybrid(unittest.TestCase):
         # the next beat does not ask again and stays with it, whatever the rules would prefer
         doc, pview = load("mid_0911")
         asked = []
-        dh.decide_core(doc, pview, SeeingWorld(doc), {}, state, lambda s, qs: asked.extend(qs) or {"reply": None}, [])
+        dh.decide_core(doc, pview, SeeingWorld(doc), {}, state, lambda s, qs: asked.extend(qs) or {"reply": None})
         self.assertNotIn("cut", [x["id"] for x in asked])
         self.assertEqual((state["operation"]["cut"], state["operation"]["by"]), (chosen, "commander"))
 
@@ -244,8 +245,8 @@ class Hybrid(unittest.TestCase):
         def ask(situation, questions):
             asked.append([q["id"] for q in questions])
             return {"reply": {"choices": []}}
-        dh.decide_core(doc, pview, FakeWorld(doc), {}, state, ask, [])
-        dh.decide_core(doc, pview, FakeWorld(doc), {}, state, ask, [])
+        dh.decide_core(doc, pview, FakeWorld(doc), {}, state, ask)
+        dh.decide_core(doc, pview, FakeWorld(doc), {}, state, ask)
         self.assertEqual(len(asked), 1)
 
     def test_read_choices(self):

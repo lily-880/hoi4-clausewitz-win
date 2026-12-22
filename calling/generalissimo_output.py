@@ -40,7 +40,9 @@ COMMANDS: dict[str, dict] = {
                  opt={"path_province_ids": INT_LIST}),
     "strategic_redeploy": dict(cat="maneuver", req={"target_province_ids": INT_LIST},
                                opt={"path_province_ids": INT_LIST}),
-    "attack": dict(cat="maneuver", req={"target_province_ids": INT_LIST}),
+    # a way over our own ground may lead up to it: all provinces to pass, the target last
+    "attack": dict(cat="maneuver", req={"target_province_ids": INT_LIST},
+                   opt={"path_province_ids": INT_LIST}),
     "support_attack": dict(cat="maneuver", req={"target_province_ids": INT_LIST},
                            opt={"supported_unit_ids": INT_LIST}),
     "retreat": dict(cat="maneuver", opt={"to_province_ids": INT_LIST}),

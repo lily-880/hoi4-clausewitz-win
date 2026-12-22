@@ -41,6 +41,15 @@ class BeatTest(unittest.TestCase):
             self.assertEqual(loop.beat_hours(argparse.Namespace(**{**vars(ARGS), "opening_days": 0}), {}), 12)
 
 
+class HomeTest(unittest.TestCase):
+    def test_provinces_of_our_own_country_in_enemy_hands_are_added_up(self):
+        home: dict = {}
+        for at, lost in (("d1", {}), ("d2", {"5": 10}), ("d3", {"5": 10, "7": 0}), ("d4", None), ("d5", {"7": 0})):
+            loop.note_home(home, {"measured_at": at, "home_lost": lost})
+        self.assertEqual(home, {"5": {"victory_points": 10, "since": "d2", "beats": 2, "until": "d3"},
+                                "7": {"victory_points": 0, "since": "d3", "beats": 2, "until": "d5"}})
+
+
 class FinishTest(unittest.TestCase):
     CLOCK = {"ui_date": "1939-09-10", "ui_hour": 17, "pause": 1}
 
@@ -52,7 +61,9 @@ class FinishTest(unittest.TestCase):
     def test_surrender_and_no_land_left(self):
         war = {"AAA": {"index": 3, "at_war": True}}
         self.assertEqual(loop.stopped_resisting({"AAA"}, {"AAA": 0}, {}, war, self.CLOCK), ["AAA"])
-        self.assertEqual(loop.stopped_resisting({"AAA"}, {"AAA": 60}, {"AAA": 100.0}, war, self.CLOCK), ["AAA"])
+        # rules run 5: every point lost, but the game had not carried the surrender out yet
+        self.assertEqual(loop.stopped_resisting({"AAA"}, {"AAA": 60}, {"AAA": 100.0}, war, self.CLOCK), [])
+        self.assertEqual(loop.stopped_resisting({"AAA"}, {}, {"AAA": 100.0}, war, self.CLOCK), ["AAA"])
         self.assertEqual(loop.stopped_resisting({"AAA"}, {"AAA": 60}, {"AAA": 99.0}, war, self.CLOCK), [])
 
 

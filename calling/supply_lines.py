@@ -103,7 +103,7 @@ def lines(cities: list[tuple[int, float]], enemy: set[int], taken: dict[int, dat
           seen: dict[int, int], now: datetime | None, home=None) -> list[dict]:
     """For every city worth MIN_GAIN or more, (province, surrender points): the hub near it that is
     soonest supplied: {city, gain, hub, missing: the enemy's provinces on its line, opens: when the line
-    works if nothing is missing, value: what each missing province is worth for it}."""
+    will work if nothing is missing (None: it works), value: what each missing province is worth for it}."""
     out = []
     for city, gain in cities:
         if gain < MIN_GAIN:
@@ -120,9 +120,9 @@ def lines(cities: list[tuple[int, float]], enemy: set[int], taken: dict[int, dat
         missing = [p for p in way if p in enemy]
         if len(missing) > MAX_LINE:
             continue
-        dates = [taken[p] for p in way if p in taken]
+        opens = max([taken[p] + timedelta(days=CONVERSION_DAYS) for p in way if p in taken], default=None)
         out.append({"city": city, "gain": gain, "hub": hub, "missing": missing,
-                    "opens": (max(dates) + timedelta(days=CONVERSION_DAYS)).isoformat() if dates and not missing else None,
+                    "opens": opens.isoformat() if opens and not missing and (now is None or opens > now) else None,
                     "value": round(LINE * gain / len(missing), 2) if missing else 0.0})
     return out
 

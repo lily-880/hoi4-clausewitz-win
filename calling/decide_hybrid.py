@@ -32,6 +32,7 @@ if str(HERE.parent / "scripts") not in sys.path:
     sys.path.insert(0, str(HERE.parent / "scripts"))
 
 import decide_rules  # noqa: E402
+import home  # noqa: E402
 import focus  # noqa: E402
 import grab  # noqa: E402
 import doctrine  # noqa: E402
@@ -182,7 +183,7 @@ def apply_choice(doc: dict, q: dict, option: dict, state: dict, pview: dict, now
         state["no_cut"] = {"until": _iso(now + timedelta(hours=hours)) if now else None}
         return {"done": f"{hours} 小时内不做合围，兵力用来打城市"}
     if kind == "retake":
-        n = int(eff.get("divisions") or decide_rules.RETAKE_DIVISIONS)
+        n = int(eff.get("divisions") or home.RELIEF_MAX)
         state["retake_boost"] = {"divisions": n, "until": _iso(now + timedelta(hours=RETAKE_BOOST_H)) if now else None}
         return {"done": f"夺回本土：每个失地 {n} 个师，持续 {RETAKE_BOOST_H} 小时"}
     if kind in ("assault", "assault_block"):
@@ -224,21 +225,21 @@ def _active(rows: list[dict], now: datetime | None) -> list[dict]:
     return out
 
 
-def unit_orders(doc: dict, state: dict, world, now: datetime | None, lost: list[int],
-                pview: dict | None = None) -> tuple[list[dict], list[dict], list[dict]]:
-    """Per-division orders of this beat in decide_llm's row format: retake lost home provinces
-    (the player's hard rule) first, then the assaults the commander chose, then empty enemy
+def unit_orders(doc: dict, state: dict, world, now: datetime | None, pview: dict | None = None,
+                planned: list | None = None) -> tuple[list[dict], list[dict], dict]:
+    """Per-division orders of this beat in decide_llm's row format: guard and retake home provinces
+    (home.py, the player's hard rule) first, then the assaults the commander chose, then empty enemy
     cities next to us (grab.py), then concentrated attacks at the weak points (focus.py).
-    Returns (rows, report of the assaults, report of the concentrated attacks)."""
+    Returns (rows, plan orders of the guards, reports)."""
     import decide_llm as dl
     busy: set = set()
     rows: list[dict] = []
     report: list[dict] = []
-    if lost:
-        boost = state.get("retake_boost") or {}
-        n = boost.get("divisions") if _active([boost], now) and boost else None
-        rows += decide_rules.retake_orders(doc, lost[:4], busy,
-                                           per_target=int(n) if n else decide_rules.RETAKE_DIVISIONS)
+    defensive = doctrine.defensive_units(doc, pview or {}, state)
+    boost = state.get("retake_boost") or {}
+    more, plan, home_report = home.orders(doc, state, busy, world, exclude=defensive, pview=pview, planned=planned,
+                                          most=int(boost.get("divisions") or 0) if boost and _active([boost], now) else 0)
+    rows += more
     me = ((doc.get("meta") or {}).get("player_country") or {}).get("tag")
     live = []
     for a in _active(state.get("assaults") or [], now):
@@ -254,9 +255,8 @@ def unit_orders(doc: dict, state: dict, world, now: datetime | None, lost: list[
         rows += more
         report += rep
     rows += grab.grab_orders(doc, state, busy, world)  # empty enemy cities next to us
-    more, focus_report = focus.focus_orders(doc, state, busy, world,
-                                            exclude=doctrine.defensive_units(doc, pview or {}, state))
-    return rows + more, report, focus_report
+    more, focus_report = focus.focus_orders(doc, state, busy, world, exclude=defensive)
+    return rows + more, plan, {"assault_report": report, "focus": focus_report, "home": home_report}
 
 
 def to_contract(rows: list[dict], doc: dict) -> tuple[list[dict], list[dict]]:
@@ -277,10 +277,11 @@ def to_contract(rows: list[dict], doc: dict) -> tuple[list[dict], list[dict]]:
 
 
 # ------------------------------------------------------------------ one beat
-def decide_core(doc: dict, pview: dict, world, paths: dict, state: dict, ask=ask_model,
-                lost: list[int] | None = None) -> dict:
+def decide_core(doc: dict, pview: dict, world, paths: dict, state: dict, ask=ask_model) -> dict:
     """The whole beat without the game: questions, the model's choices, the doctrine's plan
     orders and the per-division rows. `ask` is the model (a fake in tests)."""
+    if "_home" not in doc:  # first of all: cities of our own in enemy hands are no targets
+        home.survey(doc, world)
     now = doctrine.game_time(doc)
     doctrine.track_progress(doc, state)  # the questions about a slowing campaign read this beat too
     state.setdefault("asked", {"review": state.get("last")})  # first review a week after the start
@@ -304,9 +305,8 @@ def decide_core(doc: dict, pview: dict, world, paths: dict, state: dict, ask=ask
         rec["questions"] = questions
         rec["choices"] = choices
     res = doctrine.decide(doc, pview, world, paths, state=state)
-    rows, assault_report, focus_report = unit_orders(doc, res["state"], world, now, lost or [], pview)
-    rec.update(plan_orders=res["plan_orders"], notes=res["notes"], unit_rows=rows, assault_report=assault_report,
-               focus=focus_report)
+    rows, guard_plan, reports = unit_orders(doc, res["state"], world, now, pview, res["plan_orders"])
+    rec.update(plan_orders=res["plan_orders"] + guard_plan, notes=res["notes"], unit_rows=rows, **reports)
     return rec
 
 
@@ -326,7 +326,6 @@ def decide(input_doc: dict) -> dict:
     out = {"orders": [], "alerts": [], "intents": []}
     if meta.get("allow_write") is not True:
         return out
-    import decide_llm as dl
     import live_trial as lt
     import plan_orders as po
     import world_live
@@ -336,8 +335,7 @@ def decide(input_doc: dict) -> dict:
     pview = po.view(input_doc, s)
     world = world_live.LiveWorld(s)
     paths = decide_rules.plan_paths(s)
-    lost = dl.home_lost(input_doc)
-    rec = decide_core(input_doc, pview, world, paths, state, ask_model, lost)
+    rec = decide_core(input_doc, pview, world, paths, state, ask_model)
     doctrine.save_state(state)
     input_doc["_plan_orders"] = {"orders": rec["plan_orders"], "view": pview}
     orders, dropped = to_contract(rec["unit_rows"], input_doc)
@@ -346,14 +344,14 @@ def decide(input_doc: dict) -> dict:
         out["intents"].append({"intent_id": "hybrid-units", "kind": "custom",
                                "subject": {"unit_ids": sorted({o["subject"]["unit_ids"][0] for o in orders})},
                                "expands_to_order_seqs": [o["order_seq"] for o in orders],
-                               "notes": "夺回本土、总司令选择的集中进攻、占领无人防守的胜利点"})
+                               "notes": "守备和夺回本土、总司令选择的集中进攻、占领无人防守的胜利点"})
     out["brief"] = {"game_time": meta.get("game_time"), "stance_applied": "作战计划为主，逐师命令补充",
                     "summary": _summary(rec, orders),
                     "risks": [str(n)[:200] for n in rec["notes"] if isinstance(n, dict) and ("warning" in n or "hold" in n)]}
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     log = {"at": datetime.now().isoformat(timespec="seconds"), "game": meta.get("game_time"), "reset_tables": reset,
            "fronts": decide_rules.fronts_summary(pview),
-           "lost_home": lost, "unit_orders": orders, "dropped": dropped, "front_seen": input_doc.get("_front_seen"),
+           "lost_home": home.lost(input_doc), "unit_orders": orders, "dropped": dropped, "front_seen": input_doc.get("_front_seen"), "front_org": input_doc.get("_front_org"),
            "enemy_divisions": decide_rules.enemy_divisions(input_doc, world),
            "state": {k: v for k, v in state.items() if k != "events"}, **rec}
     (LOG_DIR / f"hybrid_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json").write_text(

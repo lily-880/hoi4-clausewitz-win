@@ -298,7 +298,7 @@ def _executor(kind):
     import strategic_order as so
     import cancel_order as co
 
-    if kind in ("move", "attack"):  # an attack is a move into an enemy-held neighbour
+    if kind in ("move", "attack"):  # an attack is a move into an enemy-held province; d: that province or the whole way
         return lambda u, d, dry: mo.move(u, d, dry_run=dry)
     if kind == "strategic_redeploy":
         return lambda u, d, dry: so.strategic_redeploy(u, d, dry_run=dry)
@@ -319,8 +319,23 @@ def _must_stop(rep: dict, unconfirmed: int) -> bool:
     return bool(rep.get("stop")) or (rep.get("clock_after") or {}).get("pause") != 1 or unconfirmed >= MAX_UNCONFIRMED
 
 
-def run_order(kind: str, unit: int, dest: int | None, live: bool, check_sha: bool = True) -> dict:
-    """One order with all pre/post checks. Returns the report (report["ok"])."""
+def way_fault(s, start: int, way: list[int], attack: bool) -> str | None:
+    """Why a division cannot walk this way, or None: every province must lie next to the one before, and all
+    but the last one of an attack must be our own ground (the game's own route takes no notice of enemies)."""
+    import map_geometry as mg
+    here = start
+    for k, p in enumerate(way):
+        if p not in mg.land_neighbours(here):
+            return "WAY_BROKEN"
+        if not (attack and k == len(way) - 1) and not s.own_area(p):
+            return "WAY_NOT_OUR_GROUND"
+        here = p
+    return None
+
+
+def run_order(kind: str, unit: int, dest: int | None, live: bool, check_sha: bool = True, way: list[int] | None = None) -> dict:
+    """One order with all pre/post checks. Returns the report (report["ok"]). `way`: all provinces of a
+    march over more than one, the last one `dest`; without it a division goes only to a neighbour."""
     from config import allow_post
 
     args = argparse.Namespace(type=kind, unit=unit, dest=dest, live=live)
@@ -367,20 +382,24 @@ def run_order(kind: str, unit: int, dest: int | None, live: bool, check_sha: boo
                 return stop("ATTACK_TARGET_NOT_AT_WAR")
         if kind != "attack" and not own:
             return stop("DEST_NOT_OWN_AREA")
-        if kind in ("move", "attack"):
+        if kind in ("move", "attack") and way:
+            fault = "WAY_ENDS_ELSEWHERE" if way[-1] != args.dest else way_fault(s, before["province_id"], way, kind == "attack")
+            if fault:
+                return stop(fault, way=way)
+        elif kind in ("move", "attack"):
             adj = s.land_neighbors(before["province_id"])
             report["neighbors"] = adj.get("neighbors")
             if args.dest not in (adj.get("neighbors") or []):
                 return stop("DEST_NOT_LAND_NEIGHBOR")
 
-    run = _executor(kind)
+    run, goal = _executor(kind), way or args.dest
     if args.live:
         # No separate dry run before a live order: the live path itself runs
         # IsValid and posts only when it is true, and every native call into
         # the game is a risk (2026-11-23 crash followed two dry runs).
         report["dry_run"] = "skipped: live path checks IsValid before Post"
     else:
-        dry = run(args.unit, args.dest, True)
+        dry = run(args.unit, goal, True)
         report["dry_run"] = dry
         if dry.get("result") != "DRY_RUN_VALID":
             return stop("DRY_RUN_NOT_VALID")
@@ -396,7 +415,7 @@ def run_order(kind: str, unit: int, dest: int | None, live: bool, check_sha: boo
         _open_gate()
         if not allow_post():
             return stop("GATE_DID_NOT_OPEN")
-        posted = run(args.unit, args.dest, False)
+        posted = run(args.unit, goal, False)
     finally:
         _close_gate()
     if posted.get("result") in ("ISVALID_FALSE", "ARMY_NOT_FOUND", "FACTORY_VT_MISMATCH"):
@@ -678,9 +697,11 @@ def _expand(order: dict) -> list[tuple[str, int, int | None]] | str:
         if order.get("cancel_scope") != "current_movement":
             return "ONLY_CANCEL_CURRENT_MOVEMENT_SUPPORTED"
         return [("cancel", u, None) for u in units]
-    targets = order["target_province_ids"]
-    if len(targets) != 1 or order.get("path_province_ids"):
+    targets, way = order["target_province_ids"], order.get("path_province_ids")
+    if len(targets) != 1:
         return "ONLY_SINGLE_TARGET_SUPPORTED"
+    if way and (t not in ("move", "attack") or way[-1] != targets[0]):
+        return "WAY_ONLY_FOR_MOVE_OR_ATTACK_AND_TO_THE_TARGET"
     return [(t, u, targets[0]) for u in units]
 
 
@@ -746,6 +767,8 @@ def cmd_tick(args):
     tick["validation_errors"] = errors
     tick["alerts"] = [a["message"] for a in output.get("alerts", [])]
     tick["brief_summary"] = (output.get("brief") or {}).get("summary")
+    if isinstance(doc.get("_home"), dict):  # provinces of our own country in enemy hands (home.py) -> victory points
+        tick["home_lost"] = {str(p): r.get("victory_points") for p, r in doc["_home"]["lost"].items()}
     executed = []
     plan_results = []
     pinfo = doc.get("_plan_orders") or {}
@@ -809,7 +832,8 @@ def cmd_tick(args):
                             unconfirmed += 1
                             halted = _must_stop(crep, unconfirmed)
                             break
-                rep = run_order(kind, unit, dest, live=True, check_sha=False)  # checked once per tick
+                rep = run_order(kind, unit, dest, live=True, check_sha=False,  # checked once per tick
+                                way=order.get("path_province_ids") if kind in ("move", "attack") else None)
                 # Refused before any Post (pre-checks / dry run) is a certain "no":
                 # record and continue. Anything after the Post that is not confirmed
                 # is uncertain: never retried this tick; _must_stop says when it ends the tick.

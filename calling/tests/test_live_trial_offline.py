@@ -34,11 +34,35 @@ class Expand(unittest.TestCase):
 
     def test_multi_target_and_army_subject_refused(self):
         self.assertIsInstance(lt._expand(order("move", target_province_ids=[5, 6])), str)
-        self.assertIsInstance(lt._expand(order("move", target_province_ids=[5],
-                                               path_province_ids=[4, 5])), str)
         o = order("move", target_province_ids=[5])
         o["subject"] = {"army_ids": [10]}
         self.assertIsInstance(lt._expand(o), str)
+
+    def test_a_way_over_several_provinces(self):
+        for t in ("move", "attack"):
+            self.assertEqual(lt._expand(order(t, target_province_ids=[5], path_province_ids=[4, 5])), [(t, 1, 5), (t, 2, 5)])
+        self.assertIsInstance(lt._expand(order("move", target_province_ids=[5], path_province_ids=[5, 4])), str)  # ends elsewhere
+        self.assertIsInstance(lt._expand(order("strategic_redeploy", target_province_ids=[5], path_province_ids=[4, 5])), str)
+
+    def test_every_step_of_a_way_is_a_neighbour_and_our_ground(self):
+        import map_geometry as mg
+        a = 6521 if mg.land_neighbours(6521) else next(p for p in range(1, 13000) if mg.land_neighbours(p))
+        b = mg.land_neighbours(a)[0]
+        c = next(p for p in mg.land_neighbours(b) if p != a and p not in mg.land_neighbours(a))
+
+        class S:
+            ground = {a, b, c}
+
+            def own_area(self, p):
+                return p in self.ground
+        s = S()
+        self.assertIsNone(lt.way_fault(s, a, [b, c], attack=False))
+        self.assertEqual(lt.way_fault(s, a, [c], attack=False), "WAY_BROKEN")
+        s.ground = {a, b}
+        self.assertEqual(lt.way_fault(s, a, [b, c], attack=False), "WAY_NOT_OUR_GROUND")
+        self.assertIsNone(lt.way_fault(s, a, [b, c], attack=True))  # the last one is the enemy's
+        s.ground = {a, c}
+        self.assertEqual(lt.way_fault(s, a, [b, c], attack=True), "WAY_NOT_OUR_GROUND")
 
     def test_attack_maps_to_attack_executor(self):
         self.assertEqual(lt._expand(order("attack", target_province_ids=[9])),

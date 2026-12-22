@@ -12,6 +12,8 @@ Plan order shapes (model output, key "plan_orders"):
   {"type": "execute",        "army_id": 534, "on": true, "reason": "..."}
   {"type": "create_army",    "unit_ids": [..<=24], "leader_id": 349, "reason": "..."}
   {"type": "create_army_group", "army_ids": [..], "leader_id": 342, "reason": "..."}
+  {"type": "transfer",       "unit_ids": [..], "army_id": 534, "plan_id": 1, "reason": "..."}   divisions into
+      another army (onto one of its plans); without army_id into a new army without a plan (leader_id, army_group_id)
   {"type": "appoint",        "leader_id": 349, "group_id": 534, "reason": "..."}
   {"type": "promote",        "leader_id": 342, "reason": "..."}   general -> field marshal (command power)
 """
@@ -29,7 +31,7 @@ import commander_view as cv  # noqa: E402
 
 TYPES = ("front_line", "offensive_line", "delete_offensive_line", "execute", "create_army",
          "create_army_group", "appoint", "promote", "air_attach", "air_mission", "learn_trait", "execution_type",
-         "supply_trucks")
+         "supply_trucks", "transfer")
 AIR_MISSIONS = ("air_superiority", "cas")  # the two missions for supporting the land war
 MAX_PER_TICK = 12
 ARMY_MAX = 24
@@ -593,6 +595,8 @@ def resolve_refs(order: dict, made: dict) -> tuple[dict, list[str]]:
     for k in ("army_id", "group_id"):
         if k in out:
             out[k] = res(out[k])
+    if isinstance(out.get("army_group_id"), str):  # an army can do without its group
+        out["army_group_id"] = made.get(out["army_group_id"].lstrip("@"))
     if isinstance(out.get("army_ids"), list):
         out["army_ids"] = [res(x) for x in out["army_ids"]]
         if missing and out.get("type") == "create_army_group":
@@ -865,6 +869,26 @@ def apply(order: dict, pview: dict, live: bool = True) -> dict:
             if res["appoint"] and live:
                 _pend(order["leader_id"], new[0])
         res["army_id"] = new[0] if new else None
+        return res
+    if t == "transfer" and order.get("army_id") is not None:
+        res = orbat.reassign(order["army_id"], order["unit_ids"], live, plan_id=order.get("plan_id") or 0)
+        now_in = next((a["unit_ids"] for th in orbat.snapshot(s)["theatres"] for a in th["armies"]
+                       if a["id"] == order["army_id"]), [])
+        if res.get("ok") and live and not set(order["unit_ids"]) <= set(now_in):
+            res.update(ok=False, stop="命令已下达，但这些师没有全部转入该集团军")
+        res["army_id"] = order["army_id"]
+        return res
+    if t == "transfer":
+        before = set(units_of)
+        res = orbat.create_army(snap["theatres"][0]["id"], order["unit_ids"], live, army_group_id=order.get("army_group_id"))
+        new = [a["id"] for th in orbat.snapshot(s)["theatres"] for a in th["armies"] if a["id"] not in before]
+        if res.get("ok") and new and order.get("leader_id"):
+            res["appoint"] = orbat.appoint(order["leader_id"], new[0], live).get("ok")
+            if res["appoint"] and live:
+                _pend(order["leader_id"], new[0])
+        res["army_id"] = new[0] if new else None
+        if res.get("ok") and live and not new:
+            res.update(ok=False, stop="命令已下达，但没有建成新的集团军")
         return res
     if t == "create_army_group":
         before = {g["id"] for th in snap["theatres"] for g in th["army_groups"]}

@@ -70,6 +70,9 @@ class LinesTest(unittest.TestCase):
         r = lines(enemy, taken)[0]
         self.assertEqual((r["missing"], r["value"]), ([], 0.0))
         self.assertEqual(datetime.fromisoformat(r["opens"]), NOW + timedelta(days=sl.CONVERSION_DAYS))
+        old = {p: t - timedelta(days=11) for p, t in taken.items()}
+        r = lines(enemy, old)[0]
+        self.assertEqual((r["missing"], r["opens"]), ([], None))  # it works
 
     def test_neutral_ground_and_small_cities(self):
         enemy = LAND - set(LINE) - SOUTH

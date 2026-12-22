@@ -18,6 +18,8 @@ Read side and command layouts come from the t192/t193/t198 live research on
 Commands (factory RVA, object size, vtable RVA, IsValid RVA):
   COrderGroupCommand     0x18D0140 0x60 0x2A84560 0x18DF050  create army
       +0x28 flag 0, +0x30 vector<handle{0x33,unit}>, +0x48 theatre {67,id}, +0x50/+0x58 0
+      (2026-12-22, from its Execute 0x18D6560: +0x50 {53,id} = put the divisions into that existing
+      army instead of a new one; +0x58 {53,id} = put the new army into that army group at once)
   CArmyGroupCommand      0x18CF780 0x80 0x2A846E0 0x18DDFE0  create army group
       +0x28 theatre {67,id}, +0x30 vector<handle{53,army}>, +0x48 stride-24 array 0, +0x60 0
   CSetArmyLeaderCommand  0x18D0C10 0x40 0x2A85E20 0x18E0540  appoint
@@ -39,6 +41,11 @@ T_UNIT, T_GROUP, T_THEATRE, T_LEADER = 0x33, 53, 67, 4713
 
 CMD = {
     "group": dict(factory=0x18D0140, size=0x60, vt=0x2A84560, isvalid=0x18DF050),
+    # COrderAssignCommand: +0x28 vector of unit handles, +0x40 army {T_GROUP,id}, +0x48 u32 plan id,
+    # +0x4C u8 "the plan with the fewest divisions". Execute 0x18D4220 first adds the divisions to the army
+    # (0xC45630), then puts them on the plan if there is one. (COrderGroupCommand always makes a new army;
+    # its +0x50 only says next to which one it is listed.)
+    "assign": dict(factory=0x18CFD10, size=0x50, vt=0x2A84CE0, isvalid=0x18DE970),
     "army_group": dict(factory=0x18CF780, size=0x80, vt=0x2A846E0, isvalid=0x18DDFE0),
     "leader": dict(factory=0x18D0C10, size=0x40, vt=0x2A85E20, isvalid=0x18E0540),
     "new_root": dict(factory=0x18D0440, size=0x70, vt=0x2A856A0, isvalid=0x18DF5E0),
@@ -68,6 +75,12 @@ CMD = {
     # hub flow 2.8, + 2.2 when fully motorized, 60 trucks a hub). Three levels; the default "low"
     # uses no trucks at all, and every army of ours stood on it until 2026-12-22.
     "motorization": dict(factory=0x18D0E70, size=0x38, vt=0x2A841A0, isvalid=0x18DE360),
+    # CTriggerAbilityCommand (2026-12-22): +0x28 u32 index of our country, +0x30 std::string name of
+    # the ability (common/abilities), +0x50 vector of leader handles, +0x68 optional pointer 0, +0x70 u8
+    # 0 = start / 1 = cancel. IsValid only looks at the name and that the leaders exist; Execute asks
+    # 0x7254D0 (allowed, enough command power, not running yet) and drops the order silently when that
+    # fails, so ability() compares the command power before and after.
+    "ability": dict(factory=0x11DA560, size=0x78, vt=0x2A12F88, isvalid=0x11F3F10),
 }
 EXECUTION_TYPES = {"careful": 0, "balanced": 1, "rush": 2}
 MOTORIZATION = {"low": 0, "medium": 1, "high": 2}  # how far an army may take trucks for its supply
@@ -217,8 +230,20 @@ class Reader:
         return out
 
 
+def addresses_fit(read, spec: dict) -> bool:
+    """Do the addresses of a command belong together in the running game? The factory must load the vtable
+    and the vtable's slot 9 must be the check. Calling a wrong address crashes the game (2026-12-22: a factory
+    taken from a table of an older version). `read(rva, n)` reads the program's image."""
+    code = read(spec["factory"], 256)
+    loads = any(code[i:i + 3] in (b"\x48\x8d\x05", b"\x48\x8d\x0d", b"\x48\x8d\x15")
+                and spec["factory"] + i + 7 + struct.unpack_from("<i", code, i + 3)[0] == spec["vt"]
+                for i in range(len(code) - 7))
+    end = code.find(b"\xc3\xcc")
+    return loads and (end < 0 or end > 16) and read(spec["isvalid"], 1)[0] not in (0xCC, 0x00)
+
+
 def post(kind: str, fields: list[tuple[int, bytes]], vectors: list[tuple[int, list[tuple[int, int]]]] = (),
-         live: bool = True) -> dict:
+         live: bool = True, strings: list[tuple[int, str]] = ()) -> dict:
     """Build one command with the game's own factory, fill fields, IsValid, then
     one gated Post. Buffers come from the game's ucrt malloc and are never freed
     (freeing posted buffers crashed the game before). Requires the game paused."""
@@ -237,6 +262,9 @@ def post(kind: str, fields: list[tuple[int, bytes]], vectors: list[tuple[int, li
     if clk.get("pause") != 1:
         return dict(rep, ok=False, stop="NOT_PAUSED")
     pid, base = s.pid, s.p.base
+    slot9 = struct.unpack("<Q", s.p.read(base + spec["vt"] + 72, 8))[0] - base
+    if slot9 != spec["isvalid"] or not addresses_fit(lambda rva, n: s.p.read(base + rva, n), spec):
+        return dict(rep, ok=False, stop="ADDRESSES_DO_NOT_FIT")
     made = mo._remote(pid, base + spec["factory"], wait_ms=5000)
     cmd = made.get("rax") or 0
     if made.get("wait") != 0 or not _ptr(cmd):
@@ -248,6 +276,15 @@ def post(kind: str, fields: list[tuple[int, bytes]], vectors: list[tuple[int, li
         buf = mo._game_malloc(pid, max(16, 8 * len(handles)))
         mo._write(pid, buf, b"".join(struct.pack("<II", a, b_) for a, b_ in handles))
         mo._write(pid, cmd + off, struct.pack("<QII", buf, len(handles), len(handles)))
+    for off, text in strings:  # std::string: up to 15 characters inside it, longer ones in a buffer of its own
+        raw = text.encode("ascii")
+        if len(raw) <= 15:
+            mo._write(pid, cmd + off, raw.ljust(16, b"\0") + struct.pack("<QQ", len(raw), 15))
+        else:
+            cap = len(raw) | 15
+            buf = mo._game_malloc(pid, cap + 1)
+            mo._write(pid, buf, raw.ljust(cap + 1, b"\0"))
+            mo._write(pid, cmd + off, struct.pack("<QQQQ", buf, 0, len(raw), cap))
     for off, data in fields:
         mo._write(pid, cmd + off, data)
     # IsValid(this, std::string* reason): with a failing check the game writes the reason through
@@ -277,9 +314,59 @@ def post(kind: str, fields: list[tuple[int, bytes]], vectors: list[tuple[int, li
     return rep
 
 
-def create_army(theatre_id: int, unit_ids: list[int], live=True) -> dict:
-    return post("group", [(0x28, bytes(8)), (0x48, struct.pack("<II", T_THEATRE, theatre_id)), (0x50, bytes(16))],
+def create_army(theatre_id: int, unit_ids: list[int], live=True, army_group_id: int | None = None) -> dict:
+    """A new army of these divisions (they leave the army they were in), if wanted at once in an army group."""
+    ag = struct.pack("<II", T_GROUP, army_group_id) if army_group_id else bytes(8)
+    return post("group", [(0x28, bytes(8)), (0x48, struct.pack("<II", T_THEATRE, theatre_id)), (0x50, bytes(8) + ag)],
                 [(0x30, [(T_UNIT, u) for u in unit_ids])], live)
+
+
+def reassign(army_id: int, unit_ids: list[int], live=True, plan_id: int = 0, spread: bool = False) -> dict:
+    """Put divisions into an existing army (they leave the army they were in) and, when it has plans, on
+    the plan `plan_id` or, with `spread`, on the one with the fewest divisions."""
+    return post("assign", [(0x40, struct.pack("<II", T_GROUP, army_id)), (0x48, struct.pack("<IB", plan_id, int(spread)))],
+                [(0x28, [(T_UNIT, u) for u in unit_ids])], live)
+
+
+def _live():
+    sys.path.insert(0, str(HERE.parent / "scripts"))
+    import live_trial as lt
+    return lt.Session(check_sha=False)
+
+
+def command_power(session=None) -> float:
+    """Our command power (country +0x1F0, x 100000)."""
+    s = session or _live()
+    return struct.unpack("<q", s.p.read(s.country + 0x1F0, 8))[0] / 1e5
+
+
+def active_abilities(session=None) -> list[dict]:
+    """The leader abilities now running: country +0x15B8 rows of 0x58 bytes, count +0x15C4;
+    +0 the ability (its name +0x70), +0x10 the leader."""
+    s = session or _live()
+    r = Reader(s)
+    data, _, n = struct.unpack("<QII", s.p.read(s.country + 0x15B8, 16))
+    out = []
+    for k in range(n if n <= 200 and _ptr(data) else 0):
+        ab, lead = r.q(data + 0x58 * k), r.q(data + 0x58 * k + 0x10)
+        out.append({"ability": r.string(ab + 0x70) if _ptr(ab) else None,
+                    "leader_id": r.handle(lead)[1] if _ptr(lead) else None})
+    return out
+
+
+def ability(leader_id: int, name: str, live=True, cancel=False) -> dict:
+    """Start one of a general's abilities, such as force_attack (cost: command power per battalion)."""
+    s = _live()
+    me = s.countries().index(s.country)
+    before = command_power(s)
+    res = post("ability", [(0x28, struct.pack("<I", me)), (0x68, bytes(8)), (0x70, b"\1" if cancel else b"\0")],
+               [(0x50, [(T_LEADER, leader_id)])], live, [(0x30, name)])
+    if res.get("ok") and live:
+        after = command_power(s)
+        res.update(command_power=[round(before, 2), round(after, 2)])
+        if not cancel and after >= before:
+            res.update(ok=False, stop="ABILITY_REFUSED")
+    return res
 
 
 def create_army_group(theatre_id: int, army_ids: list[int], live=True) -> dict:

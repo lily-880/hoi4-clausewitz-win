@@ -29,7 +29,7 @@ class LiveWorld:
         self.s = session or lt.Session(check_sha=False)
         self.p = self.s.p
         self._area_owner = None
-        self._own_area = None
+        self._own_state = None
         self._ctrl: dict[int, int | None] = {}
         self._tags: dict[int, str | None] = {}
         self._index_of: dict[str, int] = {}
@@ -50,21 +50,23 @@ class LiveWorld:
         return self._area_owner
 
     def owner_tag(self, pid: int):
-        """Who owns a province (occupied land stays the enemy's until the peace): the country whose
-        COwnerArea list (+0x560) holds the province's owner area (+0xD8), as in the capture."""
-        if self._own_area is None:
-            self._own_area = {}
+        """Who owns a province (occupied land stays the enemy's until the peace): the country whose list of
+        owned states (+0x478) holds the province's state (+0xC0); +0x460 is the list of states it controls.
+        The owner areas (province +0xD8, country +0x560) do not tell: in a game loaded in the middle of a
+        war they gave us the whole enemy country (2026-12-22)."""
+        if self._own_state is None:
+            self._own_state = {}
             for cidx, co in enumerate(self.s.countries()):
                 if not _ptr(co):
                     continue
-                data, cap, size = struct.unpack("<QII", self.p.read(co + 0x560, 16))
+                data, cap, size = struct.unpack("<QII", self.p.read(co + 0x478, 16))
                 if 0 < size <= cap <= 4096 and _ptr(data):
-                    for a in struct.unpack("<" + "Q" * size, self.p.read(data, size * 8)):
-                        self._own_area[a] = cidx
+                    for st in struct.unpack("<" + "Q" * size, self.p.read(data, size * 8)):
+                        self._own_state[st] = cidx
         try:
             pp = self.s.province_ptr(pid)
-            return self.tag(self._own_area.get(self.q(pp + 0xD8))) if pp else None
-        except Exception:
+            return self.tag(self._own_state.get(self.q(pp + 0xC0))) if pp else None
+        except Exception:  # noqa: BLE001 - unknown is better than no beat
             return None
 
     def tag(self, idx):
@@ -152,23 +154,28 @@ class LiveWorld:
                 out += [a for a in struct.unpack("<" + "Q" * n2, self.p.read(d2, n2 * 8)) if _ptr(a)]
         return out
 
-    def divisions_in(self, tag: str, provinces) -> dict[int, int]:
-        """How many of the country's divisions stand in each of the given provinces (CArmy +0x28
-        = province, as live_input reads it). Fog: a player sees the units in the provinces next to
-        its own front (their stacks are drawn there), so callers pass only provinces that touch
-        ground we hold; deeper provinces stay as unknown as before."""
+    def stacks_in(self, tag: str, provinces) -> dict[int, list[float]]:
+        """The organisation of each of the country's divisions that stand in the given provinces (CArmy
+        +0x28 province, +0x428 organisation, as live_input reads them; the green bar of a counter).
+        Fog: a player sees the units in the provinces next to its own front (their stacks are drawn
+        there), so callers pass only provinces that touch ground we hold; deeper provinces stay as
+        unknown as before."""
         want = set(provinces)
-        out: dict[int, int] = {}
+        out: dict[int, list[float]] = {}
         if not want:
             return out
         for a in self._division_ptrs(tag):
             try:
                 pid = struct.unpack("<I", self.p.read(a + 0x28, 4))[0]
+                if pid in want:
+                    out.setdefault(pid, []).append(struct.unpack("<q", self.p.read(a + 0x428, 8))[0] / 1e5)
             except Exception:
                 continue
-            if pid in want:
-                out[pid] = out.get(pid, 0) + 1
         return out
+
+    def divisions_in(self, tag: str, provinces) -> dict[int, int]:
+        """How many of the country's divisions stand in each of the given provinces (see stacks_in)."""
+        return {p: len(v) for p, v in self.stacks_in(tag, provinces).items()}
 
     def capital(self, tag: str):
         return None

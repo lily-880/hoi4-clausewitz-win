@@ -289,8 +289,12 @@ def _path(b, base: int, army: int) -> list[int]:
     return vals
 
 
-def move(army_index: int, province_id: int, dry_run: bool = False) -> dict:
-    """Post one ordinary Move, or only check IsValid when dry_run is set."""
+def move(army_index: int, province_id: int | list[int], dry_run: bool = False) -> dict:
+    """Post one ordinary Move, or only check IsValid when dry_run is set. One province: the game finds
+    the way, also over several provinces (it does not avoid ground the enemy holds). A list: the
+    provinces the division is to pass, in order, the last one its destination."""
+    way = [int(province_id)] if isinstance(province_id, int) else [int(x) for x in province_id]
+    province_id = way[-1]
     pid = find_pid()
     if not pid:
         return {"ok": False, "result": "NO_PROCESS"}
@@ -315,12 +319,12 @@ def move(army_index: int, province_id: int, dry_run: bool = False) -> dict:
         # Always the game's own CRT heap, never freed by us: IsValid may keep a
         # reference to the province array (2026-11-23 crash 0xC0000005 after a
         # dry run whose VirtualAlloc buffer was then released).
-        buf = _game_malloc(pid, 16)
+        buf = _game_malloc(pid, max(16, 4 * len(way)))
         buf_kind = "ucrt_malloc"
-        _write(pid, buf, struct.pack("<I", int(province_id)))
+        _write(pid, buf, struct.pack(f"<{len(way)}I", *way))
         emb = cmd + 0x28
         _write(pid, emb + 0x10, struct.pack("<II", HANDLE_TYPE, int(army_index)))
-        _write(pid, emb + 0x18, struct.pack("<Qii", buf, 1, 1))
+        _write(pid, emb + 0x18, struct.pack("<Qii", buf, len(way), len(way)))
         _write(pid, emb + 0x50, bytes([1, 0, 0, 0, 0, 0, 0, 0]))
         _write(pid, emb + 0x58, struct.pack("<I", 2))
 

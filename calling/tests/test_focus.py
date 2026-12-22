@@ -115,8 +115,9 @@ class FocusTest(unittest.TestCase):
         self.assertAlmostEqual(f(2, 0, 1, "plains", 20), 2.0)
         self.assertAlmostEqual(f(9, 0, 1, "plains", 20), 3.5)       # 70 wide
         self.assertAlmostEqual(f(9, 0, 3, "plains", 20), 7.0)       # 70 + 35 + 35
-        self.assertAlmostEqual(f(0, 2, 1, "plains", 20), 1.0)       # across a river
-        self.assertAlmostEqual(f(3, 5, 1, "plains", 20), 3.25)      # the dry ones stand first
+        self.assertAlmostEqual(f(0, 2, 1, "plains", 20), 2 * focus.RIVER["plains"])  # across a river
+        self.assertLess(f(0, 2, 1, "urban", 20), f(0, 2, 1, "plains", 20))           # ... worse still into a city
+        self.assertAlmostEqual(f(3, 5, 1, "plains", 20), 3 + 0.5 * focus.RIVER["plains"])  # the dry ones stand first
         self.assertEqual(f(0, 0, 0, "plains", 20), 0.0)
 
     def test_a_province_with_an_enemy_stack_next_to_it_keeps_one_division(self):
@@ -217,7 +218,7 @@ class FocusTest(unittest.TestCase):
         doc["world"]["combats"][0]["attacker_unit_ids"] = ids[:5]
         doc["world"]["visible_units"][0]["organization"] = 5.0
         rows, _ = self.run_focus(copy.deepcopy(doc), self.only(TARGET))
-        self.assertLess(5.0 / (focus.PACE * 5), focus.WON)
+        self.assertLess(5.0 / (min(focus.PACE.values()) * 5), focus.WON)
         self.assertEqual([r for r in rows if r["target"] == TARGET], [])
         self.assertGreaterEqual(early, 0)
 
@@ -267,6 +268,25 @@ class FocusTest(unittest.TestCase):
         rows, _ = focus.focus_orders(copy.deepcopy(doc), {}, set(), live)
         self.assertTrue([r for r in rows if r["target"] == TARGET])
 
+    def test_a_beaten_stack_is_seen_to_be_weak(self):
+        class Live(FakeLive):
+            bar = 60.0
+
+            def stacks_in(self, tag, provinces):
+                return {p: [self.bar] * n for p, n in self.divisions_in(tag, provinces).items()}
+        q = next(q for q in ring(TARGET) if dry(q, TARGET))
+        doc, live, days = stand(fresh(), {q: 4}), Live(self.only(TARGET, n=2)), {}
+        for bar in (60.0, 7.0):
+            live.bar = bar
+            f = focus._Field(copy.deepcopy(doc), {}, set(), live, ())
+            self.assertAlmostEqual(f.battles[TARGET].org, 2 * bar)
+            rows, rep = focus.focus_orders(copy.deepcopy(doc), {}, set(), live)
+            days[bar] = next((r["days"][1] for r in rep if r["target"] == TARGET), 99.0)
+        self.assertLess(days[7.0], 0.25 * days[60.0])
+        # without that reader every defender counts as an average one
+        f = focus._Field(copy.deepcopy(doc), {}, set(), FakeLive(self.only(TARGET, n=2)), ())
+        self.assertAlmostEqual(f.battles[TARGET].org, 2 * focus.DEFENDER_ORG)
+
     def test_empty_provinces_get_two_divisions_only_near_a_city(self):
         far = min(BORDER, key=worth)
         q = ring(far)[0]
@@ -275,6 +295,44 @@ class FocusTest(unittest.TestCase):
         rows, _ = self.run_focus(stand(fresh(), {q: 8}), counts)
         mine = [r for r in rows if r["target"] == far]
         self.assertEqual(len(mine), 2 if worth(far) >= focus.EMPTY_VALUE else 0)
+
+    def test_a_tired_division_is_good_enough_for_an_empty_city(self):
+        # rules run 5, 1939-09-05: 4.8 points missing, an empty city worth 2.6 with one division next to it, organisation 39
+        q = next(q for q in ring(TARGET) if dry(q, TARGET))
+        doc = EndgameTest.near_the_end(self, 4.0)
+        stand(doc, {q: 2})
+        for u in doc["world"]["own_units"]:
+            u["organization"] = focus.MIN_ORG - 6.0
+        rows, _ = self.run_focus(copy.deepcopy(doc), {p: 9 for p in BORDER if p != TARGET})
+        self.assertEqual([(r["type"], r["target"]) for r in rows], [("attack", TARGET)] * 2)
+        rows, _ = self.run_focus(copy.deepcopy(doc), self.only(TARGET))  # held: no attack with them
+        self.assertEqual([r for r in rows if r["target"] == TARGET], [])
+
+    def test_who_has_to_stay_behind(self):
+        # one of ours next to an empty province and to an enemy stack
+        q, empty, other = next((q, a, b) for a in BORDER if worth(a) >= focus.EMPTY_VALUE for q in ring(a)
+                               for b in BORDER if b != a and q in ring(b))
+        doc = stand(fresh(), {q: 1})
+        counts = {p: 9 for p in BORDER if p != empty}
+        gone = lambda d, live: [r["target"] for r in focus.focus_orders(copy.deepcopy(d), {}, set(), live)[0]]
+        self.assertEqual(gone(doc, FakeLive(counts)), [])                # a fresh stack could walk in
+        beaten = FakeLive(counts)
+        beaten.stacks_in = lambda tag, provs: {p: [5.0] * counts[p] for p in provs if counts.get(p)}
+        self.assertEqual(gone(doc, beaten), [empty])                     # a beaten one could not
+        doc["_ext"]["surrender"] = {"POL": {"progress_pct": 100.0 - focus.LAST_PUSH}}
+        self.assertEqual(gone(doc, FakeLive(counts)), [empty])           # and near the end it does not matter
+
+    def test_divisions_are_called_to_ground_of_ours_where_none_stand(self):
+        # a city next to our ground, nobody of ours next to it, fresh divisions one province behind
+        own = {b["province_id"] for b in BASE["_ext"]["own_border"]} | {u["province_id"] for u in BASE["world"]["own_units"]}
+        back = next(p for q in ring(TARGET) for p in mg.land_neighbours(q)
+                    if p in own and TARGET not in mg.land_neighbours(p) and p not in BORDER)
+        doc = EndgameTest.near_the_end(self, 4.0)
+        stand(doc, {back: 6})
+        rows, rep = self.run_focus(doc, {p: 9 for p in BORDER if p != TARGET})
+        # nobody defends it: one march over our ground and straight in
+        self.assertEqual({(r["type"], r["target"], len(r["way"]), r["way"][-1]) for r in rows}, {("attack", TARGET, 2, TARGET)})
+        self.assertGreaterEqual(next(r for r in rep if r["target"] == TARGET)["moving_up"], focus.EMPTY_WANT)
 
     def test_orders_are_capped_and_no_division_gets_two(self):
         doc = fresh()
@@ -346,7 +404,7 @@ class CallUpTest(unittest.TestCase):
             (t, q, m, f) for t in sorted(BORDER, key=worth, reverse=True) for q in ring(t) if dry(q, t)
             for m in mg.land_neighbours(q) if quiet(m) for f in mg.land_neighbours(m)
             if quiet(f) and f != q and f not in mg.land_neighbours(q)
-            and focus.SPEED[False] * focus.MARCH_H[False] < mg.dist(q, m) + mg.dist(m, f) < focus.SPEED[True] * focus.MARCH_H[True])
+            and focus.home.WALK[False] * focus.MARCH_H[False] < mg.dist(q, m) + mg.dist(m, f) < focus.home.WALK[True] * focus.MARCH_H[True])
         self.assertGreaterEqual(worth(self.target), focus.CITY_VALUE)
         self.counts = {p: 9 for p in BORDER if p != self.target}  # the one next to the target has to stay
 
@@ -363,9 +421,11 @@ class CallUpTest(unittest.TestCase):
     def test_fast_divisions_come_from_two_provinces_back_infantry_does_not(self):
         state = {}
         rows, rep = focus.focus_orders(self.doc(True), state, set(), self.Live(self.counts))
-        self.assertEqual([(r["type"], r["target"]) for r in rows], [("move", self.mid)] * focus.EMPTY_WANT)
+        # nobody defends it: straight in, in one march
+        self.assertEqual([(r["type"], r["target"], r["way"]) for r in rows],
+                         [("attack", self.target, [self.mid, self.ring, self.target])] * focus.EMPTY_WANT)
         self.assertEqual(next(r for r in rep if r["target"] == self.target)["moving_up"], focus.EMPTY_WANT)
-        self.assertEqual(state["sent"], {str(r["unit_id"]): [self.mid, self.ring, self.target] for r in rows})
+        self.assertEqual(state["sent"], {str(r["unit_id"]): [self.target, self.ring, self.target] for r in rows})
         rows, _ = focus.focus_orders(self.doc(False), {}, set(), self.Live(self.counts))
         self.assertEqual(rows, [])
 
@@ -375,15 +435,37 @@ class CallUpTest(unittest.TestCase):
         gone = {r["unit_id"] for r in first}
         for u in doc["world"]["own_units"]:
             if u["unit_id"] in gone:
-                u["order"] = {"path_province_ids": [self.mid]}
+                u["order"] = {"path_province_ids": [self.mid, self.ring, self.target]}
         rows, _ = focus.focus_orders(copy.deepcopy(doc), state, set(), self.Live(self.counts))
         self.assertEqual(rows, [])  # they keep walking, nobody else is needed
         self.assertEqual({int(u) for u in state["sent"]}, gone)
-        for u in doc["world"]["own_units"]:  # at the first stop: on to the next one
+        for u in doc["world"]["own_units"]:  # the last step: it counts among those going in
+            if u["unit_id"] in gone:
+                u.update(province_id=self.ring, order={"path_province_ids": [self.target]})
+        rows, _ = focus.focus_orders(copy.deepcopy(doc), state, set(), self.Live(self.counts))
+        self.assertEqual((rows, state["sent"]), ([], {}))
+
+    def test_a_division_stopped_on_its_way_gets_the_rest_of_it(self):
+        doc, state = self.doc(True), {}
+        first, _ = focus.focus_orders(copy.deepcopy(doc), state, set(), self.Live(self.counts))
+        gone = {r["unit_id"] for r in first}
+        for u in doc["world"]["own_units"]:
             if u["unit_id"] in gone:
                 u.update(province_id=self.mid, order={"path_province_ids": []})
         rows, _ = focus.focus_orders(copy.deepcopy(doc), state, set(), self.Live(self.counts))
-        self.assertEqual({(r["unit_id"], r["target"]) for r in rows}, {(u, self.ring) for u in gone})
+        self.assertEqual({(r["unit_id"], tuple(r["way"])) for r in rows}, {(u, (self.ring, self.target)) for u in gone})
+
+    def test_against_defenders_they_wait_next_to_it_until_they_are_enough(self):
+        doc, state = self.doc(True), {}
+        rows, _ = focus.focus_orders(copy.deepcopy(doc), state, set(), self.Live({**self.counts, self.target: 1}))
+        there = [r for r in rows if r.get("way") and state["sent"][str(r["unit_id"])][2] == self.target]
+        self.assertTrue(there)
+        begun = any(r["target"] == self.target and not r.get("way") for r in rows)  # somebody next to it attacks already
+        for r in there:
+            end, x, _ = state["sent"][str(r["unit_id"])]
+            self.assertEqual((r["type"], r["target"], r["way"][-1]), ("attack" if begun else "move", end, end))
+            self.assertEqual(end, self.target if begun else x)
+            self.assertIn(self.target, mg.land_neighbours(x))
 
     def test_an_order_from_the_battle_plan_is_no_reason_to_leave_it_walking(self):
         doc = self.doc(True)

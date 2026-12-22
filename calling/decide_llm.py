@@ -297,33 +297,13 @@ def _plan_view(doc: dict, combats: list[dict], pview: dict | None = None) -> dic
             "status": status}
 
 
-HOME_FILE = HERE / "tables" / "home_provinces.json"
-
-
 def home_lost(doc: dict) -> list[int]:
-    """Our home provinces now held by an enemy. Home = what we held (as far as the capture lists
-    our provinces) at the first beat of the campaign; exam 10 lost 13 border provinces in a week
-    and the commander, seeing only a province total, called every battle a win."""
-    world = doc.get("world") or {}
-    ext = doc.get("_ext") or {}
-    me = ((doc.get("meta") or {}).get("player_country") or {}).get("index")
-    now = _game_dt(doc)
-    ours_now = {p["province_id"] for p in world.get("provinces", []) if (p.get("controller") or {}).get("index") == me}
-    ours_now |= {b["province_id"] for b in ext.get("own_border", [])}
-    try:
-        home = json.loads(HOME_FILE.read_text(encoding="utf-8"))
-        if now is not None and datetime.fromisoformat(home["start"]) > now:
-            raise ValueError("an earlier save was loaded")
-    except (OSError, ValueError, KeyError, TypeError):
-        home = {"start": now.isoformat() if now else None, "provinces": sorted(ours_now)}
-        try:
-            HOME_FILE.write_text(json.dumps(home), encoding="utf-8")
-        except OSError:
-            pass
-    enemy_held = {e["province_id"] for e in ext.get("enemy_border", [])}
-    enemy_held |= {p["province_id"] for p in world.get("provinces", [])
-                   if (p.get("controller") or {}).get("index") not in (None, me)}
-    return sorted(set(home.get("provinces") or []) & enemy_held)
+    """Provinces of our country now held by an enemy, the most valuable first (home.py reads owner and
+    controller). Until 2026-12-22 home was what we held at the first beat, kept in a file: a file of an
+    earlier save stayed in use, the list was always empty, and rules run 5 lost a city of 10 victory
+    points without noticing."""
+    import home
+    return home.lost(doc)
 
 
 def _surrender(doc: dict) -> dict:
@@ -493,6 +473,8 @@ def _to_contract(order: dict, seq: int) -> dict | None:
     if type(tgt) is not int:
         return None
     out["to_province_ids" if t == "retreat" else "target_province_ids"] = [tgt]
+    if t in ("move", "attack") and len(order.get("way") or []) > 1:  # a march over several provinces
+        out["path_province_ids"] = [int(p) for p in order["way"]]
     return out
 
 

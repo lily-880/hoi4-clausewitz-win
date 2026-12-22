@@ -69,13 +69,24 @@ def _vp_text(c: dict) -> str:
             f"附近敌军 {c['defenders']} 个师，离前线中心约 {c['distance']:.0f} 个地图单位）")
 
 
+def _line_text(line: dict | None) -> str:
+    """The supply line of a city (supply_lines.lines) in words; nothing for a small city."""
+    if not line:
+        return ""
+    if line["missing"]:
+        return f"；附近的补给枢纽 {line['hub']} 还没通车，铁路上还缺 {len(line['missing'])} 个省：{'、'.join(map(str, line['missing']))}"
+    if line["opens"]:
+        return f"；附近的补给枢纽 {line['hub']} 的铁路已全部拿下，{line['opens'][5:10]} 起供给"
+    return f"；附近的补给枢纽 {line['hub']} 已通车"
+
+
 def _city_text(r: dict) -> str:
     """One city of focus.outlook in words."""
     head = f"{r['province_id']}（拿下后投降进度 +{r['surrender_gain_pct']}%，"
     if not r["next_to_us"]:
-        return head + f"离我方领土 {r['hops']} 个省，估计要 {r['days']} 天）"
+        return head + f"离我方领土 {r['hops']} 个省，估计要 {r['days']} 天{_line_text(r.get('line'))}）"
     return head + (f"紧挨我军，守军 {r['defenders']} 个师、组织度合计 {r['enemy_org']}，我方 {r['attacking']} 个师在打，"
-                   f"旁边共有我军 {r['near']} 个师，其中 {r['free']} 个有空，全用上估计 {r['days']} 天）")
+                   f"旁边共有我军 {r['near']} 个师，其中 {r['free']} 个有空，全用上估计 {r['days']} 天{_line_text(r.get('line'))}）")
 
 
 def _cut_text(o: dict) -> str:
@@ -244,8 +255,8 @@ def detect(doc: dict, pview: dict, world, state: dict, paths: dict) -> list[dict
     except Exception:
         lost = []
     if lost and _cool(state, "home_lost", now, hours=48):
-        opts = [{"id": 0, "text": "附近的师就地反击夺回（规则默认：每个失地 6 个师）", "effect": {"kind": "keep"}},
-                {"id": 1, "text": "加大反击：每个失地 12 个师", "effect": {"kind": "retake", "divisions": 12}}]
+        opts = [{"id": 0, "text": "按规则夺回：每个失地派守军的两倍再加一个师（最多 6 个），附近不够就从五天路程内调（规则默认）", "effect": {"kind": "keep"}},
+                {"id": 1, "text": "加大反击：每个失地最多派 12 个师", "effect": {"kind": "retake", "divisions": 12}}]
         events.append({"id": "home_lost", "kind": "本土失地", "text": f"本土有 {len(lost)} 个省被敌军占领：{lost[:8]}",
                        "facts": {}, "options": opts, "default": 0})
     # 6. a week without a question: execution mode and air force

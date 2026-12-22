@@ -166,12 +166,24 @@ def beat_hours(a, clock: dict, soon: bool = False) -> int:
     return a.event_hours if soon else a.hours
 
 
+def note_home(home: dict, row: dict) -> None:
+    """Keep account of the provinces of our own country the enemy held during the run: none may be lost
+    (the player's hard rule), so a run is judged by this as much as by the day the enemy surrenders."""
+    for p, points in (row.get("home_lost") or {}).items():
+        x = home.setdefault(p, {"victory_points": points, "since": row.get("measured_at"), "beats": 0})
+        x["beats"] += 1
+        x["until"] = row.get("measured_at")
+
+
 def stopped_resisting(targets: set[str], counts: dict, surr: dict, war: dict, clock: dict) -> list[str]:
     """Targets that gave up. Peace counts only while the game's clock can be read: with the game
-    closed every country reads as not at war (rules run 4 ended with such a false finish)."""
+    closed every country reads as not at war (rules run 4 ended with such a false finish).
+    100 % of the surrender points is not yet the surrender: the game handles that later (rules run 5,
+    1939-09-06 23h: 100 %, 96 provinces still held, at war the next noon); a country that has
+    surrendered holds no province."""
     alive = bool(clock.get("ui_date")) and clock.get("pause") is not None
     return [t for t in targets
-            if (t in counts and counts[t] == 0) or (surr.get(t) or 0) >= 100
+            if (counts[t] == 0 if t in counts else (surr.get(t) or 0) >= 100)
             or (alive and t in war and war[t]["at_war"] is False)]
 
 
@@ -210,6 +222,7 @@ def main(argv=None) -> int:
     score = None
     prev_ext = None
     prev_measured = None
+    home: dict = {}
     try:
         import live_trial as lt0
         spd = lt0.set_speed(a.speed_slot)
@@ -257,6 +270,7 @@ def main(argv=None) -> int:
                    "game": f"{clock.get('ui_date')} {clock.get('ui_hour')}h", "measured_at": measured,
                    "pause": clock.get("pause"),
                    "target_provinces": counts, "target_surrender_pct": surr, "target_war": war,
+                   "home_lost": tick.get("home_lost"),
                    "orders_ok": sum(1 for e in executed if e.get("ok")),
                    "orders_refused": sum(1 for e in executed if not e.get("ok")),
                    "halted": tick.get("halted"),
@@ -267,14 +281,15 @@ def main(argv=None) -> int:
                        else f"CLOCK_RUN_{(tick.get('clock') or {}).get('run')}"),
                    "seconds": round(time.time() - t0), "summary": (tick.get("brief_summary") or "")[:300],
                    "key_moments": moments}
+            note_home(home, row)
             with PROGRESS.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
             done = stopped_resisting(targets, counts, surr, war, clock)
-            STATUS.write_text(json.dumps({"last": row, "score": score, "done": done},
+            STATUS.write_text(json.dumps({"last": row, "score": score, "done": done, "home_lost": home},
                                          ensure_ascii=False, indent=2), encoding="utf-8")
             if done:
                 score = measured or row["game"]
-                STATUS.write_text(json.dumps({"last": row, "score": score, "score_after": prev_measured, "done": done,
+                STATUS.write_text(json.dumps({"last": row, "score": score, "score_after": prev_measured, "done": done, "home_lost": home,
                                               "note": "target stopped resisting (no provinces or not at war) "
                                                       "between score_after and score"},
                                              ensure_ascii=False, indent=2), encoding="utf-8")
@@ -292,7 +307,7 @@ def main(argv=None) -> int:
                     f.write(json.dumps({"tick": n, "game": row["game"], "moments": moments,
                                         "suggested_save": "practice_" + row["game"].replace("-", "_").replace(" ", "_").replace("h", "")},
                                        ensure_ascii=False) + chr(10))
-                STATUS.write_text(json.dumps({"last": row, "score": score, "paused_for_key_moment": moments},
+                STATUS.write_text(json.dumps({"last": row, "score": score, "paused_for_key_moment": moments, "home_lost": home},
                                              ensure_ascii=False, indent=2), encoding="utf-8")
                 break  # game stays paused so the user can save this position
             if row["error"] or row["halted"] or clock.get("pause") != 1:
@@ -306,7 +321,7 @@ def main(argv=None) -> int:
             lt.set_clock(False)
         except BaseException:
             pass
-    print(json.dumps({"score": score}, ensure_ascii=False))
+    print(json.dumps({"score": score, "home_lost": home}, ensure_ascii=False))
     return 0
 
 

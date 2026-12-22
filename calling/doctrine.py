@@ -90,9 +90,25 @@ def _hours_between(a: str | None, b: datetime | None) -> float:
 
 
 # ------------------------------------------------------------------ formations
+def guard_army(doc: dict, state: dict) -> int | None:
+    """The army that guards home provinces (home.py): the one nobody but guards belongs to. It has no
+    front and no plan: a plan would take its divisions along."""
+    members = set((state.get("guards") or {}).get("members") or [])
+    if not members:
+        return None
+    count: dict[int, list[int]] = {}
+    for u in (doc.get("world") or {}).get("own_units", []):
+        a = (u.get("formation") or {}).get("army_id")
+        if a is not None:
+            row = count.setdefault(a, [0, 0])
+            row[0] += 1
+            row[1] += u["unit_id"] in members
+    return max((a for a, (n, k) in count.items() if n == k), key=lambda a: (count[a][0], -a), default=None)
+
+
 def formation_table(doc: dict, pview: dict, state: dict) -> dict[int, dict]:
-    """Armies and army groups with their role (offensive / defensive) and enemy. Role and enemy
-    come from what the commander set up (by leader), else from the remembered front, else from
+    """Armies and army groups with their role (offensive / defensive / guard) and enemy. Role and
+    enemy come from what the commander set up (by leader), else from the remembered front, else from
     where the divisions stand."""
     try:
         remembered = json.loads(po.FRONTS_FILE.read_text(encoding="utf-8")).get("armies", {})
@@ -101,6 +117,7 @@ def formation_table(doc: dict, pview: dict, state: dict) -> dict[int, dict]:
     secs = staff.sections(doc)
     units = staff.own_divisions(doc)
     targets = attack_targets(doc)
+    guards = guard_army(doc, state)
     out = {}
     groups = {g["army_group_id"]: g for g in pview.get("army_groups", [])}
     for f in list(pview.get("armies", [])) + list(groups.values()):
@@ -114,7 +131,9 @@ def formation_table(doc: dict, pview: dict, state: dict) -> dict[int, dict]:
                    for u in _army_units(doc, a["army_id"])]
         else:
             ids = _army_units(doc, fid)
-        if role is None or enemy is None:
+        if fid == guards and not is_group:
+            role, enemy = "guard", None
+        elif role is None or enemy is None:
             # where its divisions stand
             near = {}
             for i in ids:
@@ -180,7 +199,9 @@ def plan_holder(f: dict, table: dict) -> bool:
     """Does this formation carry a plan of its own (and so needs a front, an arrow, execution)?
     A group does when it has a front, or when none of its armies has one (the group plan is the
     default); an army does when it has its own front (an exclave army), or when its group does
-    not carry the plan."""
+    not carry the plan. The guards of home provinces have none."""
+    if f["role"] == "guard":
+        return False
     if f["is_group"]:
         if _has_front(f):
             return True
@@ -419,6 +440,22 @@ def front_seen(doc: dict, world, enemy: str) -> dict[int, int]:
             pass
     cache[enemy] = out
     return out
+
+
+def front_org(doc: dict, world, enemy: str) -> dict[int, float]:
+    """Organisation of the enemy stacks next to ground we hold, all divisions of a stack together (the
+    green bars of their counters). A fresh division has 55 to 65, one that was just beaten under 10,
+    and it needs a week to recover: that is the time to strike it again. Empty when it cannot be read."""
+    cache = doc.setdefault("_front_org", {})
+    if enemy not in cache:
+        border = [e["province_id"] for e in (doc.get("_ext") or {}).get("enemy_border") or []
+                  if (e.get("controller") or {}).get("tag") == enemy]
+        reader = getattr(world, "stacks_in", None)
+        try:
+            cache[enemy] = {p: round(sum(v), 1) for p, v in reader(enemy, border).items()} if reader and border else {}
+        except Exception:  # noqa: BLE001 - the estimate per division is used instead
+            cache[enemy] = {}
+    return cache[enemy]
 
 
 def _defenders_near(doc: dict, pid: int, enemy: str, world=None) -> int:
@@ -711,7 +748,7 @@ def _traits(doc: dict, pview: dict, table: dict, state: dict | None = None) -> l
         if not isinstance(c, dict) or not c.get("learnable_traits"):
             continue
         f = by_leader.get(c.get("leader_id"))
-        if not f:
+        if not f or f["role"] == "guard":  # command power is for the armies that fight
             continue
         rank = "field_marshal" if f["is_group"] else "general"
         pri = staff.trait_priority(rank, f["role"], staff.armor_share(doc, f["unit_ids"]))

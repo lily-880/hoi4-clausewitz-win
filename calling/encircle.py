@@ -24,7 +24,8 @@ import heapq
 import map_geometry as mg
 
 WALK = 1.3            # days to march into a province nobody holds
-FIGHT = 2.0           # more days for every defender seen there
+FIGHT = 2.0           # more days for every defender there
+TAKEN = 17.0          # organisation an attack in earnest (6 divisions inside the width) takes a day
 UNSEEN = 0.3          # divisions guessed in a province we cannot see into, when the total is unknown
 MAX_COST = 16.0       # days along the whole chain
 MAX_DAYS = 9.0        # days until the chain is closed (from both ends)
@@ -47,7 +48,11 @@ def enemy_land(controller_tag, start, tags, limit: int = 4000) -> set[int]:
     return seen
 
 
-def cost(p: int, seen: dict[int, int], visible: set[int], guess: float = UNSEEN) -> float:
+def cost(p: int, seen: dict[int, int], visible: set[int], guess: float = UNSEEN, org: dict[int, float] | None = None) -> float:
+    """Days to take p. `org`: organisation of the stacks a player sees; a stack that was just beaten is
+    in the way for hours, a fresh one for days."""
+    if org and p in visible and p in org:
+        return WALK + org[p] / TAKEN
     return WALK + FIGHT * (seen.get(p, 0) if p in visible else guess)
 
 
@@ -123,32 +128,33 @@ def _judge(chain: list[int], land: set[int], ours: dict[int, float], seen: dict[
             "score": round(trapped * SURE ** len(chain) / (days + 2.0), 3)}
 
 
-def _ground(land: set[int], ours: dict[int, float], seen: dict[int, int], guess: float) -> tuple[dict, dict]:
+def _ground(land: set[int], ours: dict[int, float], seen: dict[int, int], guess: float,
+            org: dict[int, float] | None = None) -> tuple[dict, dict]:
     return ({p: [n for n in mg.land_neighbours(p) if n in land] for p in land},
-            {p: cost(p, seen, ours, guess) for p in land})
+            {p: cost(p, seen, ours, guess, org) for p in land})
 
 
 def running(chain: list[int], land: set[int], ours: dict[int, float], seen: dict[int, int],
-            guess: float = UNSEEN) -> dict | None:
+            guess: float = UNSEEN, org: dict[int, float] | None = None) -> dict | None:
     """The operation of the last beat as it stands now: what is left of its chain."""
     rest = [p for p in chain if p in land]
     if not rest:
         return None
     ours = {p: d for p, d in ours.items() if p in land}
-    nb, price = _ground(land, ours, seen, guess)
+    nb, price = _ground(land, ours, seen, guess, org)
     return _judge(rest, land, ours, seen, nb, price, guess)
 
 
 def choose(land: set[int], ours: dict[int, float], seen: dict[int, int], before: list[int] | None,
-           guess: float | None = None, firm: bool = False) -> dict | None:
+           guess: float | None = None, firm: bool = False, org: dict[int, float] | None = None) -> dict | None:
     """The operation for this beat: the running one unless another is clearly better. `guess`:
     divisions per province we cannot see into (the enemy's total less those we see). `firm`: the
     commander chose the running one, it is kept as long as it can still be closed."""
     guess = UNSEEN if guess is None else guess
-    old = running(before, land, ours, seen, guess) if before else None
+    old = running(before, land, ours, seen, guess, org) if before else None
     if old and firm:
         return old
-    best = next(iter(options(land, ours, seen, 1, guess)), None)
+    best = next(iter(options(land, ours, seen, 1, guess, org)), None)
     return old if old and (best is None or old["score"] >= KEEP * best["score"]) else best
 
 
@@ -158,12 +164,12 @@ def alike(a: dict, b: dict) -> bool:
 
 
 def options(land: set[int], ours: dict[int, float], seen: dict[int, int], top: int = 3,
-            guess: float = UNSEEN) -> list[dict]:
+            guess: float = UNSEEN, org: dict[int, float] | None = None) -> list[dict]:
     """The best cuts, each trapping different divisions: `land` the enemy's provinces, `ours` those
     of them next to ground we can attack from -> days until enough of our divisions are there, `seen`
-    the defenders in the provinces we can see."""
+    the defenders in the provinces we can see, `org` their organisation where it can be read."""
     ours = {p: d for p, d in ours.items() if p in land}
-    nb, price = _ground(land, ours, seen, guess)
+    nb, price = _ground(land, ours, seen, guess, org)
     wall = {p for p in land if any(n not in land for n in mg.neighbours(p))}
     found: dict[frozenset, dict] = {}
     for a in ours:

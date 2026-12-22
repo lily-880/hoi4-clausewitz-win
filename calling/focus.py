@@ -50,7 +50,8 @@ This is the player's own advice in numbers: "attack where the enemy has no divis
 them, with everything near, and make the breach wider".
 
 Generic: only enemies our offensive sections face; divisions of defensive armies and on home
-defence borders are never used; a province with an enemy stack next to it keeps one division.
+defence borders are never used; a province with an enemy stack next to it keeps one division (home
+provinces always, see home.py; others not when the stack fights or was just beaten).
 Enemy divisions are counted as a player sees them (doctrine.front_seen)."""
 from __future__ import annotations
 
@@ -62,21 +63,28 @@ import commander_view as cv
 import doctrine
 import encircle
 import grab
+import home
 import map_geometry as mg
 import staff
 import supply_lines
 
-PACE = 2.5                    # enemy organisation taken per day by one division inside the width
-RIVER = 0.5                   # share of it left across a river
+# enemy organisation taken per day by one division inside the width, and the share of it left when it
+# attacks across a river (5957 stretches of battle in our records, 4400 battle days)
+PACE = {"plains": 3.0, "desert": 3.0, "forest": 2.8, "jungle": 2.5, "hills": 3.5, "mountain": 3.0, "marsh": 2.5, "urban": 2.6}
+PACE_DEFAULT = 2.8
+RIVER = {"plains": 0.85, "forest": 0.7, "hills": 0.4, "urban": 0.3}
+RIVER_DEFAULT = 0.5
 # (width of the first direction, width each further one adds): common/terrain/00_terrain.txt
 WIDTH = {"plains": (70, 35), "desert": (70, 35), "forest": (60, 30), "jungle": (60, 30), "hills": (70, 35),
          "mountain": (50, 25), "marsh": (50, 25), "urban": (80, 40)}
 WIDTH_DEFAULT = (70, 35)
 DIVISION_WIDTH = 18.0         # when a division's template is unknown
-DEFENDER_ORG = 40.0           # organisation of a defender we cannot read (not in battle with us)
+DEFENDER_ORG = 47.0           # organisation of a defender we cannot read (the average at a front)
 EMPTY_WANT = 2                # divisions sent into a province without defenders ...
 EMPTY_VALUE = 0.8             # ... when it is worth this much (the plan walks into the others)
 MIN_ORG = 45                  # battles fought with less organisation went half as fast
+MIN_ORG_WALK = 15             # enough to walk into a province nobody defends
+WORN = 15.0                   # an enemy stack with less organisation per division walks nowhere
 MAX_DAYS = 4.0                # an attack is worth reinforcing when it then takes at most this long ...
 MAX_DAYS_CITY = 10.0          # ... or this long, for a province worth CITY_VALUE or more
 CITY_VALUE = 3.0              # surrender points (own ones and those in reach, see value_of)
@@ -84,7 +92,6 @@ HOPELESS_DAYS = 15.0          # divisions in a battle with this long to go may b
 SWAP = 2.0                    # so may one that is worth this many times as much in another battle
 DAYS_IN = 1.0                 # to walk into a province once its defenders are beaten
 WON = 0.5                     # days: a battle this close to its end needs nobody else
-SPEED = {True: 1.0, False: 0.46}    # map units an hour of fast divisions / on foot (measured in our runs)
 MARCH_H = {True: 48.0, False: 36.0}  # hours' march a division is called from
 CALL_UP_FROM = 1.0            # value a held target needs to call divisions up; an empty one: CITY_VALUE
 FORCE = 3                     # an attack begins in earnest when this many divisions are there ...
@@ -94,20 +101,23 @@ HOLD = 1.5                    # divisions a defence keeps for every attacker ...
 HOLD_MIN = 2                  # ... and at least; as many stay in a province that closes a pocket
 BASE_VALUE = 0.4              # any province: it opens the line
 POCKET_VALUE = 1.0            # an encircled division: destroyed when beaten, and ours around it are free
-TRAP_VALUE = 1.0              # a division trapped by the cut we are working on (encircle.py)
+TRAP_VALUE = 3.0              # a division trapped by the cut we are working on (encircle.py): a quarter of his
+                              # army gone shortens the campaign by days (with SURE and the days: 4 to 14 points)
 REACH = 15.0                  # map units over which a city's worth spreads to the provinces before it
 MIN_GAIN = 0.03               # surrender points per day an added division must be worth
 MIN_STEP = 0.4                # divisions' worth of pace the next division must add (else: width full)
 NEW_DIRECTION = 0.3           # a new direction also makes room for the next divisions
-MAX_ORDERS = 36               # orders per beat, all targets together
-MAX_MOVES = 10                # of these at most this many moves from the second row
+MAX_ORDERS = 42               # orders per beat, all targets together
+MAX_MOVES = 16                # of these at most this many moves from the second row
 LONG_MARCH = 4                # a division with this many provinces still to go is left to its march
 PACE_LIMITS = (0.3, 2.0)      # how far the measured pace may correct the estimate
+LAST_PUSH = 12.0              # this close to surrender nobody stays behind to guard ground we took
 ENDGAME_PCT = 40.0            # this close to surrender, the cities that complete it soonest ...
 FINISH = (2.0, 3.0)           # ... count this much more: the quick ones .. the one that takes longest
 MAIN_EFFORT = 2.0             # so does the city the commander chose as main effort
 DAYS_PER_HOP = 3.0            # our advance: days per province on the way to a city not next to us
 DAYS_CITY = 5.0               # a city whose defence we cannot judge yet
+DAYS_THERE = 2.0              # to get divisions next to a city on ground of ours where none stand yet
 
 
 def power(u: dict) -> float:
@@ -142,7 +152,7 @@ def front_strength(dry: int, wet: int, directions: int, terrain: str | None, wid
     first, more = WIDTH.get(terrain or "", WIDTH_DEFAULT)
     room = (first + more * (directions - 1)) / max(1.0, width)
     d = min(float(dry), room)
-    return d + RIVER * min(float(wet), room - d)
+    return d + RIVER.get(terrain or "", RIVER_DEFAULT) * min(float(wet), room - d)
 
 
 def finishing_cities(need: float, cities: list[tuple[int, float, float]]) -> set[int]:
@@ -188,6 +198,7 @@ class _Battle:
         self.terrain, self.width = terrain, width
         self.at: dict[int, int] = {}      # our province -> divisions attacking from there
         self.wet: dict[int, bool] = {}    # our province next to it -> a river to cross
+        self.speed = PACE.get(terrain or "", PACE_DEFAULT)
         self.pace = 1.0                   # measured / estimated
         self.added: list[int] = []
         self.moves: list[int] = []
@@ -234,7 +245,7 @@ class _Battle:
 
     def days(self, strength: float | None = None) -> float:
         s = self.strength() if strength is None else strength
-        return self.org / (PACE * self.pace * s) if s > 0 else 1e9
+        return self.org / (self.speed * self.pace * s) if s > 0 else 1e9
 
     @property
     def limit(self) -> float:
@@ -271,7 +282,7 @@ def _measured(doc: dict, state: dict, battles: dict[int, _Battle], now: datetime
         except (KeyError, TypeError, ValueError):
             days = 0
         if days >= 0.25 and loss[pid] >= prev.get("loss", 0) and (prev.get("strength") or 0) > 0:
-            seen = (loss[pid] - prev["loss"]) / days / (PACE * prev["strength"])
+            seen = (loss[pid] - prev["loss"]) / days / (b.speed * prev["strength"])
             pace = 0.5 * pace + 0.5 * min(PACE_LIMITS[1], max(PACE_LIMITS[0], seen))
         b.pace = min(PACE_LIMITS[1], max(PACE_LIMITS[0], pace))
         new[str(pid)] = {"loss": round(loss[pid], 2), "at": now.isoformat() if now else None,
@@ -289,6 +300,9 @@ class _Field:
         self.busy = busy
         self.now = doctrine.game_time(doc)
         self.enemies = grab.offensive_enemies(doc)
+        surrender = (doc.get("_ext") or {}).get("surrender") or {}
+        # surrender points each enemy still has to lose
+        self.need = {t: 100.0 - float((surrender.get(t) or {}).get("progress_pct") or 0.0) for t in self.enemies}
         self.battles: dict[int, _Battle] = {}
         self.rows_at: dict[int, list[dict]] = {}
         self.calls: dict[int, dict] = {}
@@ -296,9 +310,12 @@ class _Field:
         self.land: set[int] = set()           # what the enemies hold, as far as it hangs together
         self.ready: dict[int, float] = {}     # province next to us -> days until an attack can begin there
         self.guess = encircle.UNSEEN          # divisions per province we cannot see into
+        self.bars: dict[int, float] = {}      # organisation of the stacks next to us, where it can be read
         self.op: dict | None = None           # the cut we are working on
         self.rail: dict[int, float] = {}      # railway provinces still missing on a supply line -> their worth
+        self.lines: dict[int, dict] = {}      # big city -> its supply line (supply_lines.lines)
         self.closing: set[int] = set()        # our provinces that close a pocket
+        self.home = set((doc.get("_home") or {}).get("border") or [])  # provinces of our own country next to the enemy
         self.kept: set[int] = set()           # battles nobody is taken from (reinforced this beat)
         if not self.enemies:
             return
@@ -325,6 +342,7 @@ class _Field:
                     self.hold[p] = self.hold.get(p, 0) + math.ceil(HOLD * len(c.get("attacker_unit_ids") or []))
         self.hold = {p: max(HOLD_MIN, n) for p, n in self.hold.items()}
         self.attacking = {u: p for p, us in att.items() for u in us}
+        self.fought = {p for p, us in att.items() if us}  # enemy stacks that defend themselves against us
         self.place = {uid: u.get("province_id") for uid, u in units.items()}
         self.seen: dict[int, int] = {}
         for tag in set(held.values()) - {None}:
@@ -332,12 +350,14 @@ class _Field:
                 self.seen[pid] = self.seen.get(pid, 0) + n
         for pid, us in dfn.items():
             self.seen[pid] = max(self.seen.get(pid, 0), len(us))
+        self.bars = bars = {pid: org for tag in set(held.values()) - {None}
+                            for pid, org in doctrine.front_org(doc, world, tag).items()}
         known = hasattr(world, "divisions_in")  # else only battles tell how many defenders there are
 
         self.present: dict[int, int] = {}
         self.coming: dict[int, int] = {}  # our province -> divisions we called there, still on their way
         walking: set = set()
-        sent = state.get("sent") or {}    # division -> [the next province on its way, where it is needed, target]
+        sent = state.get("sent") or {}    # division -> [the end of its way, our province next to the target, target]
         self.goal = {int(u): s[2] for u, s in sent.items()}
         heading: dict[int, set] = {}  # divisions on the march into an enemy province, no battle yet
         for uid, u in units.items():
@@ -346,12 +366,13 @@ class _Field:
                 continue
             self.present[q] = self.present.get(q, 0) + 1
             route = (u.get("order") or {}).get("path_province_ids") or []
-            if route and route[-1] in held and uid not in self.attacking:
-                heading.setdefault(route[-1], set()).add(uid)
-            elif route and (sent.get(str(uid)) or [None])[0] == route[-1]:
-                to = sent[str(uid)][1]
+            end, to, _ = sent.get(str(uid)) or (None, None, None)
+            if route and route[-1] == end and (len(route) > 1 or end not in held):  # called up, still on its way
+                to = to if end in held else end
                 self.coming[to] = self.coming.get(to, 0) + 1
                 walking.add(uid)
+            elif route and route[-1] in held and uid not in self.attacking:
+                heading.setdefault(route[-1], set()).add(uid)
         self.sent = {str(uid): sent[str(uid)] for uid in walking}
 
         own_border = (doc.get("_ext") or {}).get("own_border") or []
@@ -365,12 +386,13 @@ class _Field:
         for p, tag in held.items():
             if tag not in self.enemies or not (known or p in att):
                 continue
-            ring = [q for q in mg.land_neighbours(p) if q in self.present and q not in neutral[tag]]
+            # ground of ours next to it, with divisions or not: they can be called there
+            ring = [q for q in mg.land_neighbours(p) if q not in neutral[tag] and (q in self.present or self.mine(q))]
             if not ring:
                 continue
             d = self.seen.get(p, 0)
             fighting = [foes[u].get("organization") or 0.0 for u in dfn.get(p) or () if u in foes]
-            org = sum(fighting) + DEFENDER_ORG * max(0, d - len(fighting))
+            org = bars[p] if p in bars else sum(fighting) + DEFENDER_ORG * max(0, d - len(fighting))
             there = (att.get(p) or set()) | (heading.get(p) or set())
             widths = [((units[u].get("template") or {}).get("combat_width") or DIVISION_WIDTH) for u in there]
             b = _Battle(p, 0.0, d, max(org, 5.0) if d else 0.0, mg.terrain(p),
@@ -395,11 +417,12 @@ class _Field:
             if q is None or q in held or q in guarded or uid in busy or uid in barred:
                 continue
             org = u.get("organization") or 0
-            if org < MIN_ORG or len((u.get("order") or {}).get("path_province_ids") or []) >= LONG_MARCH:
+            if org < MIN_ORG_WALK or len((u.get("order") or {}).get("path_province_ids") or []) >= LONG_MARCH:
                 continue
             self.rows_at.setdefault(q, []).append({
                 "id": uid, "q": q, "from": self.attacking.get(uid), "org": org, "pinned": uid in pinned,
-                "fast": cv.unit_kind(u) in ("armor", "motorized"), "power": power(u)})
+                "tired": org < MIN_ORG,  # only good for walking into empty ground
+                "fast": cv.unit_kind(u) in ("armor", "motorized"), "speed": home.march_speed(u), "power": power(u)})
         for rows in self.rows_at.values():
             rows.sort(key=lambda r: (r["from"] is not None, r["pinned"], -r["power"], -r["org"]))
 
@@ -414,10 +437,8 @@ class _Field:
         self._supply_lines(state)
         self.spare_of: dict[int, int] = {}
         self._values({})
-        surrender = (doc.get("_ext") or {}).get("surrender") or {}
         weight = {}
-        for tag in self.enemies:
-            need = 100.0 - float((surrender.get(tag) or {}).get("progress_pct") or 0.0)
+        for tag, need in self.need.items():
             if 0 < need <= ENDGAME_PCT:
                 days = {pid: self.city_days(pid, hops) for pid, _, hops, t in self.cities if t == tag}
                 last = finishing_cities(need, [(pid, gain, days[pid]) for pid, gain, _, t in self.cities if t == tag])
@@ -452,7 +473,7 @@ class _Field:
         old = state.get("operation") or {}
         op = None
         if not lasts(state.get("no_cut"), self.now):
-            op = encircle.choose(land, self.ready, self.seen, old.get("cut"), self.guess, firm=bool(old.get("by")))
+            op = encircle.choose(land, self.ready, self.seen, old.get("cut"), self.guess, bool(old.get("by")), self.bars)
             if op and old.get("by") and set(op["cut"]) <= set(old["cut"]):
                 op["by"] = old["by"]
         state["operation"] = self.op = op
@@ -471,19 +492,18 @@ class _Field:
         self.closing = {p for r in rows for p in r["cut"] if p not in land}
 
     def _supply_lines(self, state: dict) -> None:
-        """The railway provinces missing on the supply lines to the big cities, while the campaign still
-        lasts longer than a captured railway needs to work."""
+        """The supply lines to the big cities. The railway provinces missing on them count as targets while
+        the campaign still lasts longer than a captured railway needs to work."""
         if not self.land:
             return
         taken = supply_lines.note_captures(state, self.land, self.mine, self.now)
-        surrender = (self.doc.get("_ext") or {}).get("surrender") or {}
-        far = [t for t in self.enemies
-               if 100.0 - float((surrender.get(t) or {}).get("progress_pct") or 0.0) > ENDGAME_PCT]
-        cities = [(pid, gain) for pid, gain, _, tag in self.cities if tag in far]
+        far = {t for t, need in self.need.items() if need > ENDGAME_PCT}
         owner = getattr(self.world, "owner_tag", None)
         home = (lambda p: owner(p) == self.me) if owner and self.me else None
-        rows = supply_lines.lines(cities, self.land, taken, self.mine, self.seen, self.now, home)
-        self.rail = supply_lines.worth(rows)
+        rows = supply_lines.lines([(pid, gain) for pid, gain, _, _ in self.cities], self.land, taken, self.mine,
+                                  self.seen, self.now, home)
+        self.lines = {r["city"]: r for r in rows}
+        self.rail = supply_lines.worth([self.lines[pid] for pid, _, _, tag in self.cities if tag in far and pid in self.lines])
         state["supply_lines"] = rows  # for the record
 
     def _values(self, weight: dict[int, float]) -> None:
@@ -508,6 +528,14 @@ class _Field:
             self.ours.add(q)
         return q in self.ours
 
+    def route(self, q: int, x: int) -> list[int]:
+        """The provinces a division in q passes on its way to our province x, x last."""
+        out, best = [], self.way(x)
+        while q != x:
+            q = best[q][1]
+            out.append(q)
+        return out
+
     def way(self, x: int) -> dict[int, tuple[float, int]]:
         """Where divisions can come from to our province x over our own ground: province -> (map units
         to walk, the next province on the way)."""
@@ -519,36 +547,47 @@ class _Field:
                     continue
                 for n in mg.land_neighbours(q):
                     d = c + (mg.dist(q, n) or 15.0)
-                    if d <= SPEED[True] * MARCH_H[True] and (n not in best or d < best[n][0]) and self.mine(n):
+                    if d <= home.WALK[True] * MARCH_H[True] and (n not in best or d < best[n][0]) and self.mine(n):
                         best[n] = (d, q)
                         heapq.heappush(heap, (d, n))
             self.ways[x] = best
         return self.ways[x]
 
-    def callable(self, b: _Battle) -> dict[int, tuple[dict, dict[int, tuple[float, int]]]]:
+    def callable(self, b: _Battle) -> dict[int, tuple[dict, dict[int, float]]]:
         """The divisions that can be called up to attack b, those next to it included: id -> (row, {our
-        province next to b: (hours to walk there, next province on the way)})."""
+        province next to b: hours to walk there})."""
         if b.pid in self.calls:
             return self.calls[b.pid]
-        out: dict[int, tuple[dict, dict[int, tuple[float, int]]]] = {}
+        out: dict[int, tuple[dict, dict[int, float]]] = {}
         for x in b.wet:
-            for q, (d, hop) in (self.way(x) if x not in self.foreign else {x: (0.0, x)}).items():
+            for q, (d, _) in (self.way(x) if x not in self.foreign else {x: (0.0, x)}).items():
                 for r in self.rows_at.get(q) or []:
-                    if d <= SPEED[r["fast"]] * MARCH_H[r["fast"]]:
-                        out.setdefault(r["id"], (r, {}))[1][x] = (d / SPEED[r["fast"]], hop)
+                    if d <= r["speed"] * MARCH_H[r["fast"]] and not (r["tired"] and b.d > 0):
+                        out.setdefault(r["id"], (r, {}))[1][x] = d / r["speed"]
         self.calls[b.pid] = out
         return out
 
     def delay(self, b: _Battle) -> float:
         """Days until an attack on b can begin in earnest (FORCE divisions there)."""
-        hours = sorted(min(h for h, _ in ways.values()) for _, ways in self.callable(b).values())
+        hours = sorted(min(ways.values()) for _, ways in self.callable(b).values())
         return hours[FORCE - 1] / 24.0 if len(hours) >= FORCE else LATE
 
     def must_stay(self, q: int, target: int) -> int:
         """Divisions that have to stay in our province q: its defence, a pocket it closes, one when an
-        enemy stack other than the target's stands next to it."""
+        enemy stack other than the target's could walk into it. A home province always keeps that one."""
         n = max(self.hold.get(q, 0), HOLD_MIN if q in self.closing else 0)
-        return n or int(any(x != target and self.seen.get(x) for x in mg.land_neighbours(q) if x in self.held))
+        if q in self.home:
+            return max(n, int(any(x != target and self.seen.get(x) for x in mg.land_neighbours(q) if x in self.held)))
+        if n or self.need.get(self.held.get(target), 100.0) <= LAST_PUSH:
+            return n
+        return int(any(x != target and self.threatens(x) for x in mg.land_neighbours(q) if x in self.held))
+
+    def threatens(self, x: int) -> bool:
+        """Could the enemy stack in x walk into ground we leave? Not while it defends itself against us, nor
+        when it was just beaten (rules run 5, 1939-08-21: a fresh division stood idle next to two single
+        tired defenders on the railway to the capital, because each of them counted as a danger)."""
+        n = self.seen.get(x, 0)
+        return n > 0 and x not in self.fought and self.bars.get(x, DEFENDER_ORG * n) >= WORN * n
 
     def loss(self, r: dict, taken) -> float:
         """What the battle a division is in loses when it leaves, after those taken before."""
@@ -579,15 +618,17 @@ class _Field:
         for r in self.rows_at.get(q) or []:
             if r["id"] in self.busy or r["id"] in taken or r["from"] == target or r["from"] in tried:
                 continue
+            if r["tired"] and b.d > 0:
+                continue
             if self.may_leave(r, gain, taken):
                 return r
             tried.add(r["from"])  # the others in that battle from here are worth as much there
         return None
 
-    def reinforce(self, b: _Battle, moves: int = 0) -> tuple[float, list[dict], list[tuple[dict, int, int]], float]:
+    def reinforce(self, b: _Battle, moves: int = 0) -> tuple[float, list[dict], list[tuple[dict, int]], float]:
         """The divisions to add to this battle, one at a time where each adds most: surrender points
         a day they are worth, those that attack now, at most `moves` called up (row, our province it
-        is needed in, the next one on its way), the days left with those that attack now."""
+        is needed in), the days left with those that attack now."""
         chosen: list[dict] = []
         taken: set = set()
         left = dict(self.present)
@@ -642,7 +683,7 @@ class _Field:
     def _call_up(self, b: _Battle, moves: int, taken: set, left: dict, take) -> tuple[list, float, float]:
         """Divisions that walk to a province next to b, the soonest there first (see reinforce);
         the hours the last one needs; what they add."""
-        walkers: list[tuple[dict, int, int]] = []
+        walkers: list[tuple[dict, int]] = []
         latest = more = 0.0
         if moves <= 0 or b.value < (CALL_UP_FROM if b.d > 0 else CITY_VALUE):
             return walkers, latest, more
@@ -652,7 +693,7 @@ class _Field:
         def order(c) -> tuple:
             r, ways = c
             elsewhere = r["from"] is not None or self.goal.get(r["id"], b.pid) != b.pid
-            return min(h for h, _ in ways.values()) + (12.0 if elsewhere else 0.0), -r["power"], -r["org"]
+            return min(ways.values()) + (12.0 if elsewhere else 0.0), -r["power"], -r["org"]
 
         for r, ways in sorted(self.callable(b).values(), key=order):
             if len(walkers) >= moves or (b.d <= 0 and b.count() >= b.want):
@@ -662,13 +703,13 @@ class _Field:
             front = any(n in self.held for n in mg.land_neighbours(r["q"]))  # else nobody has to stay
             if left.get(r["q"], 0) <= max(int(front), self.must_stay(r["q"], b.pid)):
                 continue
-            step, _, _, to = max((1.0 if b.d <= 0 else b.step(x), not b.wet[x], -h, x) for x, (h, _) in ways.items())
-            hours, hop = ways[to]
+            step, _, _, to = max((1.0 if b.d <= 0 else b.step(x), not b.wet[x], -h, x) for x, h in ways.items())
+            hours = ways[to]
             gain = b.gain_from(to) / (1.0 + hours / 24.0)
             if step < MIN_STEP or gain < MIN_GAIN or not self.may_leave(r, gain, taken):
                 continue
             take(r, to)
-            walkers.append((r, to, hop))
+            walkers.append((r, to))
             latest = max(latest, hours)
             more += gain
         return walkers, latest, more
@@ -679,8 +720,10 @@ class _Field:
         b = self.battles.get(pid)
         if b is None:
             return DAYS_PER_HOP * max(0, hops - 1) + DAYS_CITY
+        if not b.d and not any(self.present.get(q) for q in b.wet):
+            return DAYS_THERE + DAYS_IN  # it stands open, nobody of ours is there yet
         return min(self.reinforce(b)[3], b.days(),
-                   self.delay(b) + (b.org / (PACE * b.pace * FORCE) if b.d else DAYS_IN))
+                   self.delay(b) + (b.org / (b.speed * b.pace * FORCE) if b.d else DAYS_IN))
 
 
 def outlook(doc: dict, state: dict, world=None, exclude=()) -> list[dict]:
@@ -695,11 +738,12 @@ def outlook(doc: dict, state: dict, world=None, exclude=()) -> list[dict]:
         b = f.battles.get(pid)
         days = f.city_days(pid, hops)
         row = {"province_id": pid, "enemy": tag, "surrender_gain_pct": gain, "hops": hops, "next_to_us": b is not None,
-               "days": round(min(days, 99.0), 1), "finish": pid in f.finish}
+               "days": round(min(days, 99.0), 1), "finish": pid in f.finish, "line": f.lines.get(pid)}
         if b is not None:
             row.update(defenders=b.d, enemy_org=round(b.org), attacking=b.count(),
                        near=sum(f.present.get(q, 0) for q in b.wet),
-                       free=sum(1 for q in b.wet for r in f.rows_at.get(q) or [] if r["from"] is None))
+                       free=sum(1 for q in b.wet for r in f.rows_at.get(q) or []
+                                if r["from"] is None and not (r["tired"] and b.d > 0)))
         out.append(row)
     return sorted(out, key=lambda r: -r["surrender_gain_pct"] / max(r["days"], 1.0))
 
@@ -710,7 +754,7 @@ def cuts(doc: dict, state: dict, world=None, exclude=(), top: int = 3) -> list[d
     cuts off (province -> surrender points) and the number of our divisions that can take part."""
     f = _Field(doc, dict(state), set(), world, exclude)
     rows = [dict(f.op)] if f.op else []
-    for o in encircle.options(f.land, f.ready, f.seen, top + 1, f.guess) if f.land else []:
+    for o in encircle.options(f.land, f.ready, f.seen, top + 1, f.guess, f.bars) if f.land else []:
         if not any(encircle.alike(o, r) for r in rows):
             rows.append(o)
     gain = {pid: g for pid, g, _, _ in f.cities} if rows else {}
@@ -747,23 +791,27 @@ def focus_orders(doc: dict, state: dict, busy: set, world=None, exclude=()) -> t
         b = battles[p]
         f.kept.add(p)  # reinforced: nobody is taken from it again this beat
         what = "没有守军" if not b.d else f"守军 {b.d} 个师"
-        for r, x, hop in ([(r, None, None) for r in chosen] + walkers)[:MAX_ORDERS - len(out)]:
+        for r, x in ([(r, None) for r in chosen] + walkers)[:MAX_ORDERS - len(out)]:
             busy.add(r["id"])
             present[r["q"]] -= 1
             if r["from"] is not None and r["from"] in battles:
                 battles[r["from"]].at[r["q"]] -= 1
                 f.spare_of[r["from"]] -= 1
                 b.swapped += 1
-            if hop is None:
+            if x is None:
                 b.at[r["q"]] = b.at.get(r["q"], 0) + 1
                 b.added.append(r["id"])
                 out.append({"type": "attack", "unit_id": r["id"], "target": p, "reason": f"规则：集中突破 {p}（{what}）"})
                 continue
             f.coming[x] = f.coming.get(x, 0) + 1  # not "present": it holds nothing before it is there
-            f.sent[str(r["id"])] = [hop, x, p]
             b.moves.append(r["id"])
             moves += 1
-            out.append({"type": "move", "unit_id": r["id"], "target": hop, "reason": f"规则：向突破点 {p} 靠拢"})
+            # straight into the battle when there is one or nobody to fight; else it waits next to the
+            # target until there are enough of them to begin
+            way = f.route(r["q"], x) + ([p] if b.d <= 0 or b.before > 0 or chosen else [])
+            f.sent[str(r["id"])] = [way[-1], x, p]
+            out.append({"type": "attack" if way[-1] == p else "move", "unit_id": r["id"], "target": way[-1], "way": way,
+                        "reason": f"规则：向突破点 {p} 靠拢"})
     state["sent"] = f.sent
 
     report = []
