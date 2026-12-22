@@ -123,7 +123,16 @@ class FocusTest(unittest.TestCase):
     def test_a_province_with_an_enemy_stack_next_to_it_keeps_one_division(self):
         q = next(q for q in ring(TARGET) if dry(q, TARGET) and
                  any(n in BORDER and n != TARGET for n in mg.land_neighbours(q)))
+        # nobody in the target: whoever goes leaves q at once
+        rows, _ = self.run_focus(stand(fresh(), {q: 2}), self.only(TARGET, n=0))
+        self.assertEqual(len(rows), 1)
+        # defended: those who attack it stand in q until it is won
         rows, _ = self.run_focus(stand(fresh(), {q: 3}), self.only(TARGET))
+        self.assertEqual(len(rows), 3)
+        # a province of our own country keeps one in any case
+        doc = stand(fresh(), {q: 3})
+        doc["_home"] = {"lost": {}, "border": [q], "ground": {}, "worth": {}}
+        rows, _ = self.run_focus(doc, self.only(TARGET))
         self.assertEqual(len(rows), 2)
 
     def test_an_attack_that_would_take_too_long_is_not_reinforced(self):
@@ -246,9 +255,9 @@ class FocusTest(unittest.TestCase):
         back, beside = behind[target][0]
         doc = stand(fresh(), {beside: 2, back: 8})
         rows, rep = self.run_focus(doc, self.only(target))
-        moves = [r for r in rows if r["type"] == "move"]
-        self.assertTrue(moves)
-        self.assertTrue(all(r["target"] in ring(target) for r in moves))
+        ways = [r["way"] for r in rows if len(r.get("way") or []) > 1]
+        self.assertTrue(ways)  # those next to it attack already: the others go straight in
+        self.assertTrue(all(w[-1] == target and w[-2] in ring(target) for w in ways))
 
     def test_ground_of_a_country_at_peace_with_the_enemy_is_no_base(self):
         q = next(q for q in ring(TARGET) if dry(q, TARGET))
@@ -418,7 +427,18 @@ class CallUpTest(unittest.TestCase):
         doc["world"]["own_units"] = there
         return doc
 
-    def test_fast_divisions_come_from_two_provinces_back_infantry_does_not(self):
+    def test_infantry_comes_from_far_only_for_a_province_worth_it(self):
+        rows, _ = focus.focus_orders(self.doc(False), {}, set(), self.Live(self.counts))
+        self.assertEqual({r["target"] for r in rows if len(r["way"]) > 2}, {self.target})
+        most = focus.MARCH_H_MAX
+        try:
+            focus.MARCH_H_MAX = 0.0  # as for a province of ordinary worth
+            rows, _ = focus.focus_orders(self.doc(False), {}, set(), self.Live(self.counts))
+        finally:
+            focus.MARCH_H_MAX = most
+        self.assertEqual(rows, [])
+
+    def test_fast_divisions_come_from_two_provinces_back(self):
         state = {}
         rows, rep = focus.focus_orders(self.doc(True), state, set(), self.Live(self.counts))
         # nobody defends it: straight in, in one march
@@ -426,8 +446,6 @@ class CallUpTest(unittest.TestCase):
                          [("attack", self.target, [self.mid, self.ring, self.target])] * focus.EMPTY_WANT)
         self.assertEqual(next(r for r in rep if r["target"] == self.target)["moving_up"], focus.EMPTY_WANT)
         self.assertEqual(state["sent"], {str(r["unit_id"]): [self.target, self.ring, self.target] for r in rows})
-        rows, _ = focus.focus_orders(self.doc(False), {}, set(), self.Live(self.counts))
-        self.assertEqual(rows, [])
 
     def test_a_division_on_its_way_is_left_alone_and_counted(self):
         doc, state = self.doc(True), {}

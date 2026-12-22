@@ -92,7 +92,10 @@ HOPELESS_DAYS = 15.0          # divisions in a battle with this long to go may b
 SWAP = 2.0                    # so may one that is worth this many times as much in another battle
 DAYS_IN = 1.0                 # to walk into a province once its defenders are beaten
 WON = 0.5                     # days: a battle this close to its end needs nobody else
-MARCH_H = {True: 48.0, False: 36.0}  # hours' march a division is called from
+MARCH_H = {True: 48.0, False: 36.0}  # hours' march a division is called from, fast / on foot ...
+MARCH_H_MAX = 120.0           # ... and at most for a province worth much: in proportion to its value over CITY_VALUE
+                              # (rules run 5, 1939-08-27..29: the capital had one tired defender, and nobody came,
+                              # because short of supply even the next province but one is more than 36 hours away)
 CALL_UP_FROM = 1.0            # value a held target needs to call divisions up; an empty one: CITY_VALUE
 FORCE = 3                     # an attack begins in earnest when this many divisions are there ...
 LATE = 4.0                    # ... days counted when so many cannot be there within their MARCH_H
@@ -305,7 +308,7 @@ class _Field:
         self.need = {t: 100.0 - float((surrender.get(t) or {}).get("progress_pct") or 0.0) for t in self.enemies}
         self.battles: dict[int, _Battle] = {}
         self.rows_at: dict[int, list[dict]] = {}
-        self.calls: dict[int, dict] = {}
+        self.calls: dict[tuple, dict] = {}
         self.finish: set[int] = set()
         self.land: set[int] = set()           # what the enemies hold, as far as it hangs together
         self.ready: dict[int, float] = {}     # province next to us -> days until an attack can begin there
@@ -381,7 +384,7 @@ class _Field:
         self.ours = {p["province_id"] for p in w.get("provinces") or []
                      if (p.get("controller") or {}).get("index") == me.get("index")} | set(self.present)
         self.me, self.tag_of = me.get("tag"), getattr(world, "controller_tag", None)
-        self.ways: dict[int, dict[int, tuple[float, int]]] = {}
+        self.ways: dict[int, tuple[float, dict[int, tuple[float, int]]]] = {}
         neutral = {tag: doctrine.no_attack_from(doc, world, tag) for tag in self.enemies}
         for p, tag in held.items():
             if tag not in self.enemies or not (known or p in att):
@@ -530,16 +533,16 @@ class _Field:
 
     def route(self, q: int, x: int) -> list[int]:
         """The provinces a division in q passes on its way to our province x, x last."""
-        out, best = [], self.way(x)
+        out, best = [], self.ways[x][1]
         while q != x:
             q = best[q][1]
             out.append(q)
         return out
 
-    def way(self, x: int) -> dict[int, tuple[float, int]]:
-        """Where divisions can come from to our province x over our own ground: province -> (map units
-        to walk, the next province on the way)."""
-        if x not in self.ways:
+    def way(self, x: int, hours: float) -> dict[int, tuple[float, int]]:
+        """Where divisions can come from to our province x over our own ground, a fast one in so many
+        hours: province -> (map units to walk, the next province on the way)."""
+        if x not in self.ways or self.ways[x][0] < hours:
             best, heap = {x: (0.0, x)}, [(0.0, x)]
             while heap:
                 c, q = heapq.heappop(heap)
@@ -547,24 +550,26 @@ class _Field:
                     continue
                 for n in mg.land_neighbours(q):
                     d = c + (mg.dist(q, n) or 15.0)
-                    if d <= home.WALK[True] * MARCH_H[True] and (n not in best or d < best[n][0]) and self.mine(n):
+                    if d <= home.WALK[True] * hours and (n not in best or d < best[n][0]) and self.mine(n):
                         best[n] = (d, q)
                         heapq.heappush(heap, (d, n))
-            self.ways[x] = best
-        return self.ways[x]
+            self.ways[x] = (hours, best)
+        return self.ways[x][1]
 
     def callable(self, b: _Battle) -> dict[int, tuple[dict, dict[int, float]]]:
         """The divisions that can be called up to attack b, those next to it included: id -> (row, {our
         province next to b: hours to walk there})."""
-        if b.pid in self.calls:
-            return self.calls[b.pid]
+        most = {fast: max(h, min(MARCH_H_MAX, h * b.value / CITY_VALUE)) for fast, h in MARCH_H.items()}
+        key = (b.pid, round(most[False]))
+        if key in self.calls:
+            return self.calls[key]
         out: dict[int, tuple[dict, dict[int, float]]] = {}
         for x in b.wet:
-            for q, (d, _) in (self.way(x) if x not in self.foreign else {x: (0.0, x)}).items():
+            for q, (d, _) in (self.way(x, max(most.values())) if x not in self.foreign else {x: (0.0, x)}).items():
                 for r in self.rows_at.get(q) or []:
-                    if d <= r["speed"] * MARCH_H[r["fast"]] and not (r["tired"] and b.d > 0):
+                    if d <= r["speed"] * most[r["fast"]] and not (r["tired"] and b.d > 0):
                         out.setdefault(r["id"], (r, {}))[1][x] = d / r["speed"]
-        self.calls[b.pid] = out
+        self.calls[key] = out
         return out
 
     def delay(self, b: _Battle) -> float:
@@ -574,11 +579,14 @@ class _Field:
 
     def must_stay(self, q: int, target: int) -> int:
         """Divisions that have to stay in our province q: its defence, a pocket it closes, one when an
-        enemy stack other than the target's could walk into it. A home province always keeps that one."""
+        enemy stack other than the target's could walk into it. A home province always keeps that one;
+        elsewhere an attack on a defended province leaves nobody out of q before it is won (rules run 5,
+        1939-08-27: the only division next to the capital stood idle there for its sake)."""
         n = max(self.hold.get(q, 0), HOLD_MIN if q in self.closing else 0)
         if q in self.home:
             return max(n, int(any(x != target and self.seen.get(x) for x in mg.land_neighbours(q) if x in self.held)))
-        if n or self.need.get(self.held.get(target), 100.0) <= LAST_PUSH:
+        b = self.battles.get(target)
+        if n or (b is not None and b.d > 0) or self.need.get(self.held.get(target), 100.0) <= LAST_PUSH:
             return n
         return int(any(x != target and self.threatens(x) for x in mg.land_neighbours(q) if x in self.held))
 
@@ -671,10 +679,10 @@ class _Field:
             days = b.days()
             gain = b.rate(b.strength()) - b.rate(start)
         walkers, latest, more = self._call_up(b, moves, taken, left, take)
-        if b.d > 0 and days > b.limit:  # too few to begin: they wait for those on their way, or it is left
+        if b.d > 0 and days > b.limit:  # too few: they begin when others are on their way, or it is left
             ready = b.days() <= b.limit and walkers
             gain = b.rate(b.strength()) / (1.0 + latest / 24.0) - b.rate(start) - cost if ready else 0.0
-            chosen, walkers = [], walkers if ready else []
+            chosen, walkers = (chosen, walkers) if ready else ([], [])
         else:
             gain += more - cost
         b.at = at
@@ -705,6 +713,8 @@ class _Field:
                 continue
             step, _, _, to = max((1.0 if b.d <= 0 else b.step(x), not b.wet[x], -h, x) for x, h in ways.items())
             hours = ways[to]
+            if hours > max(MARCH_H.values()) and hours / 24.0 >= b.days():
+                continue  # it is won before this one gets there
             gain = b.gain_from(to) / (1.0 + hours / 24.0)
             if step < MIN_STEP or gain < MIN_GAIN or not self.may_leave(r, gain, taken):
                 continue
