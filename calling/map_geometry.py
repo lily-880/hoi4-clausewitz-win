@@ -24,7 +24,7 @@ SUPPLY_TABLE = HERE / "tables" / "supply_nodes.json"
 GAME_DIR = Path(os.environ.get("HOI4_GAME_DIR", r"D:\STEAM\steam\steamapps\common\Hearts of Iron IV"))
 
 _cache: dict | None = None
-_hubs: frozenset | None = None
+_supply: dict | None = None
 
 
 def build(game_dir: Path = GAME_DIR) -> dict:
@@ -79,21 +79,40 @@ def build(game_dir: Path = GAME_DIR) -> dict:
 
 
 def build_supply(game_dir: Path = GAME_DIR) -> dict:
-    """Supply hubs of the start of the game (map/supply_nodes.txt: "level province"). Hubs built
-    during a campaign are not in it."""
-    rows = [line.split() for line in (game_dir / "map" / "supply_nodes.txt").read_text(encoding="utf-8").splitlines()]
-    return {"source": "map/supply_nodes.txt", "provinces": sorted({int(r[1]) for r in rows if len(r) >= 2})}
+    """Supply hubs and railways of the start of the game (map/supply_nodes.txt: "level province";
+    map/railways.txt: "level count province province ..."). What is built during a campaign is not in it."""
+    def rows(name):
+        return [[int(x) for x in line.split()] for line in
+                (game_dir / "map" / name).read_text(encoding="utf-8").splitlines() if line.split()]
+    return {"source": "map/supply_nodes.txt, map/railways.txt",
+            "provinces": sorted({r[1] for r in rows("supply_nodes.txt") if len(r) >= 2}),
+            "railways": [[r[0], *r[2:]] for r in rows("railways.txt") if len(r) >= 4]}
+
+
+def _supply_table() -> dict:
+    global _supply
+    if _supply is None:
+        try:
+            t = json.loads(SUPPLY_TABLE.read_text(encoding="utf-8"))
+            links: dict[int, set[int]] = {}
+            for _, *way in t["railways"]:
+                for a, b in zip(way, way[1:]):
+                    links.setdefault(a, set()).add(b)
+                    links.setdefault(b, set()).add(a)
+            _supply = {"hubs": frozenset(t["provinces"]), "links": {p: sorted(n) for p, n in links.items()}}
+        except (OSError, ValueError, KeyError):
+            _supply = {"hubs": frozenset(), "links": {}}
+    return _supply
 
 
 def supply_hubs() -> frozenset:
     """Provinces with a supply hub."""
-    global _hubs
-    if _hubs is None:
-        try:
-            _hubs = frozenset(json.loads(SUPPLY_TABLE.read_text(encoding="utf-8"))["provinces"])
-        except (OSError, ValueError, KeyError):
-            _hubs = frozenset()
-    return _hubs
+    return _supply_table()["hubs"]
+
+
+def rail_neighbours(pid: int) -> list[int]:
+    """Provinces joined to this one by railway."""
+    return _supply_table()["links"].get(pid, [])
 
 
 def table() -> dict:

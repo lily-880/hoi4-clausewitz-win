@@ -43,6 +43,9 @@ up soonest count more, the slowest of them most, because it decides the day of s
 with one defender and another without any had one division of ours next to them for five days and
 nobody was sent). The commander may name a main effort (state["main_effort"]): that city counts more.
 
+Before that, the railways that will supply the sieges of the big cities count (supply_lines.py): the
+provinces still missing on the line of the hub next to such a city share what the open line is worth.
+
 This is the player's own advice in numbers: "attack where the enemy has no divisions or few of
 them, with everything near, and make the breach wider".
 
@@ -61,6 +64,7 @@ import encircle
 import grab
 import map_geometry as mg
 import staff
+import supply_lines
 
 PACE = 2.5                    # enemy organisation taken per day by one division inside the width
 RIVER = 0.5                   # share of it left across a river
@@ -275,6 +279,7 @@ class _Field:
 
     def __init__(self, doc: dict, state: dict, busy: set, world=None, exclude=()):
         w = doc.get("world") or {}
+        self.doc, self.world = doc, world
         self.busy = busy
         self.now = doctrine.game_time(doc)
         self.enemies = grab.offensive_enemies(doc)
@@ -282,6 +287,8 @@ class _Field:
         self.rows_at: dict[int, list[dict]] = {}
         self.calls: dict[int, dict] = {}
         self.finish: set[int] = set()
+        self.land: set[int] = set()           # what the enemies hold, as far as it hangs together
+        self.rail: dict[int, float] = {}      # railway provinces still missing on a supply line -> their worth
         self.closing: set[int] = set()        # our provinces that close a pocket
         self.kept: set[int] = set()           # battles nobody is taken from (reinforced this beat)
         if not self.enemies:
@@ -395,6 +402,7 @@ class _Field:
         self.pocket = {p for pk in top.get("enemy_pockets") or [] if pk.get("owner") in self.enemies
                        for p in (pk.get("province_ids") or pk.get("sample") or [])}
         self._operation(state, world)
+        self._supply_lines(state)
         self.spare_of: dict[int, int] = {}
         self._values({})
         surrender = (doc.get("_ext") or {}).get("surrender") or {}
@@ -424,6 +432,7 @@ class _Field:
             return
         if not land:
             return
+        self.land = land
         ready = {p: self.delay(b) for p, b in self.battles.items()}
         total = sum(world.division_count(t) or 0 for t in self.enemies) if hasattr(world, "division_count") else 0
         hidden = len(land - set(self.battles))
@@ -445,12 +454,28 @@ class _Field:
         state["cuts"] = rows[-4:]
         self.closing = {p for r in rows for p in r["cut"] if p not in land}
 
+    def _supply_lines(self, state: dict) -> None:
+        """The railway provinces missing on the supply lines to the big cities, while the campaign still
+        lasts longer than a captured railway needs to work."""
+        if not self.land:
+            return
+        taken = supply_lines.note_captures(state, self.land, self.mine, self.now)
+        surrender = (self.doc.get("_ext") or {}).get("surrender") or {}
+        far = [t for t in self.enemies
+               if 100.0 - float((surrender.get(t) or {}).get("progress_pct") or 0.0) > ENDGAME_PCT]
+        cities = [(pid, gain) for pid, gain, _, tag in self.cities if tag in far]
+        owner = getattr(self.world, "owner_tag", None)
+        home = (lambda p: owner(p) == self.me) if owner and self.me else None
+        rows = supply_lines.lines(cities, self.land, taken, self.mine, self.seen, self.now, home)
+        self.rail = supply_lines.worth(rows)
+        state["supply_lines"] = rows  # for the record
+
     def _values(self, weight: dict[int, float]) -> None:
         # one more way to a city is worth less, the more directions we have it from already: the combat
         # width grows by the same step each time
         cities = [(pid, gain * weight.get(pid, 1.0),
                    gain * weight.get(pid, 1.0) / (1 + (len(self.battles[pid].wet) if pid in self.battles else 0)))
-                  for pid, gain, _, _ in self.cities]
+                  for pid, gain, _, _ in self.cities] + list(self.rail.items())
         for p, b in self.battles.items():
             b.value = value_of(p, cities, self.pocket, self.seen) + b.trap
         # whatever the province is worth: with this long to go the divisions do more elsewhere (rules
@@ -717,6 +742,7 @@ def focus_orders(doc: dict, state: dict, busy: set, world=None, exclude=()) -> t
                        "added": len(b.added), "swapped": b.swapped, "moving_up": len(b.moves),
                        "directions": sum(1 for n in b.at.values() if n > 0),
                        "pace": round(b.pace, 2), "finish": p in f.finish, "trap": round(b.trap, 1),
+                       "rail": round(f.rail.get(p, 0.0), 1),
                        "days": [round(min(b.days(b.before), 99.0), 1), round(min(b.days(), 99.0), 1)]})
     report.sort(key=lambda r: -r["value"])
     return out, report

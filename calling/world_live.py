@@ -29,6 +29,7 @@ class LiveWorld:
         self.s = session or lt.Session(check_sha=False)
         self.p = self.s.p
         self._area_owner = None
+        self._own_area = None
         self._ctrl: dict[int, int | None] = {}
         self._tags: dict[int, str | None] = {}
         self._index_of: dict[str, int] = {}
@@ -47,6 +48,24 @@ class LiveWorld:
                     for a in struct.unpack("<" + "Q" * size, self.p.read(data, size * 8)):
                         self._area_owner[a] = cidx
         return self._area_owner
+
+    def owner_tag(self, pid: int):
+        """Who owns a province (occupied land stays the enemy's until the peace): the country whose
+        COwnerArea list (+0x560) holds the province's owner area (+0xD8), as in the capture."""
+        if self._own_area is None:
+            self._own_area = {}
+            for cidx, co in enumerate(self.s.countries()):
+                if not _ptr(co):
+                    continue
+                data, cap, size = struct.unpack("<QII", self.p.read(co + 0x560, 16))
+                if 0 < size <= cap <= 4096 and _ptr(data):
+                    for a in struct.unpack("<" + "Q" * size, self.p.read(data, size * 8)):
+                        self._own_area[a] = cidx
+        try:
+            pp = self.s.province_ptr(pid)
+            return self.tag(self._own_area.get(self.q(pp + 0xD8))) if pp else None
+        except Exception:
+            return None
 
     def tag(self, idx):
         if idx is None:
