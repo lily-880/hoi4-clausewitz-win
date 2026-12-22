@@ -49,6 +49,13 @@ class Expand(unittest.TestCase):
                          [("move", 1, 7), ("move", 2, 7)])
         self.assertIsInstance(lt._expand(order("retreat")), str)
 
+    def test_one_order_without_effect_does_not_stop_the_tick(self):
+        no_route = {"ok": False, "stop": None, "clock_after": {"pause": 1}}
+        self.assertFalse(lt._must_stop(no_route, 1))
+        self.assertTrue(lt._must_stop(no_route, lt.MAX_UNCONFIRMED))
+        self.assertTrue(lt._must_stop({**no_route, "clock_after": {"pause": 0}}, 1))
+        self.assertTrue(lt._must_stop({**no_route, "stop": "PROCESS_DIED_AFTER_POST"}, 1))
+
     def test_gate_closed_at_import(self):
         import os
         self.assertNotIn("CLAUSEWITZ_ALLOW_POST", os.environ)

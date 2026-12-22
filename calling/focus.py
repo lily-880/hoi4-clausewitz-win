@@ -253,6 +253,9 @@ def focus_orders(doc: dict, state: dict, busy: set, world=None, exclude=()) -> t
     spare_of = {p: (b.count() if b.d and b.days() > HOPELESS_DAYS and b.value < CITY_VALUE else b.surplus())
                 for p, b in battles.items()}
     barred = set(exclude)
+    for r in (doc.get("feedback") or {}).get("last_orders") or []:
+        if not r.get("accepted"):  # the game would not take its last order: leave it for a beat
+            barred.update(r.get("subject_ids") or [])
     marching_in = {u for us in heading.values() for u in us}
     rows_at: dict[int, list[dict]] = {}
     for uid, u in units.items():

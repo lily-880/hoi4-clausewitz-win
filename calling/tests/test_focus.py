@@ -139,6 +139,15 @@ class FocusTest(unittest.TestCase):
         self.assertTrue(rows)
         self.assertFalse(set(ids[:5]) & {r["unit_id"] for r in rows})
 
+    def test_a_division_whose_last_order_had_no_effect_waits_a_beat(self):
+        q = next(q for q in ring(TARGET) if dry(q, TARGET))
+        doc = stand(fresh(), {q: 3})
+        ids = [u["unit_id"] for u in doc["world"]["own_units"]]
+        doc["feedback"] = {"last_orders": [{"subject_ids": [ids[0]], "accepted": False, "error": "unconfirmed"},
+                                           {"subject_ids": [ids[1]], "accepted": True}]}
+        rows, _ = self.run_focus(doc, self.only(TARGET))
+        self.assertNotIn(ids[0], {r["unit_id"] for r in rows})
+
     def test_divisions_already_attacking_count(self):
         q = next(q for q in ring(TARGET) if dry(q, TARGET))
         doc = stand(fresh(), {q: 14})

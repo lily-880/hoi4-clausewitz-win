@@ -308,6 +308,15 @@ def _executor(kind):
 
 
 POST_SEEN_S = 1.5  # how long an order may take to show in the division after the Post
+MAX_UNCONFIRMED = 3  # orders of one tick the game may leave without effect before the tick stops
+
+
+def _must_stop(rep: dict, unconfirmed: int) -> bool:
+    """After a posted order without the expected effect. One division the game would not move
+    (rules run 4, 1939-08-18: a valid move to the next province, no route, twice again on retry)
+    is no reason to end the campaign; a dead process, a gate that did not open, a clock that runs
+    or several such orders in one tick are."""
+    return bool(rep.get("stop")) or (rep.get("clock_after") or {}).get("pause") != 1 or unconfirmed >= MAX_UNCONFIRMED
 
 
 def run_order(kind: str, unit: int, dest: int | None, live: bool, check_sha: bool = True) -> dict:
@@ -763,6 +772,7 @@ def cmd_tick(args):
             ledger({"type": "plan_" + po_order.get("type", "?"), "order": po_order,
                     "accepted": bool(rep.get("ok")), "result": rep.get("stop") or "OK"})
     tick["plan_orders"] = plan_results
+    unconfirmed = 0
     if not errors:
         for order in sorted(output.get("orders", []), key=lambda o: o["order_seq"]):
             plan = _expand(order)
@@ -796,19 +806,21 @@ def cmd_tick(args):
                                          "dest": None, "ok": crep.get("ok"), "stop": crep.get("stop"),
                                          "posted": "post" in crep, "auto": "free the division for the order"})
                         if not crep.get("ok") and "post" in crep:
-                            halted = True
+                            unconfirmed += 1
+                            halted = _must_stop(crep, unconfirmed)
                             break
                 rep = run_order(kind, unit, dest, live=True, check_sha=False)  # checked once per tick
                 # Refused before any Post (pre-checks / dry run) is a certain "no":
                 # record and continue. Anything after the Post that is not confirmed
-                # is uncertain: stop the tick, never retry.
+                # is uncertain: never retried this tick; _must_stop says when it ends the tick.
                 posted_phase = "post" in rep or rep.get("stop") in (
                     "CLOCK_CHANGED_BEFORE_POST", "GATE_DID_NOT_OPEN", "PROCESS_DIED_AFTER_POST")
                 executed.append({"order_seq": order["order_seq"], "type": kind, "unit": unit,
                                  "dest": dest, "ok": rep.get("ok"), "stop": rep.get("stop"),
                                  "posted": "post" in rep})
                 if not rep.get("ok") and posted_phase:
-                    halted = True
+                    unconfirmed += 1
+                    halted = _must_stop(rep, unconfirmed)
                     break
             if halted:
                 tick["halted"] = "ORDER_NOT_CONFIRMED_STOPPING_TICK"
