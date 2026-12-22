@@ -17,15 +17,14 @@ import os
 from collections import Counter
 from pathlib import Path
 
+import scenario
+
 HERE = Path(__file__).resolve().parent
 MEMORY = HERE.parent / "research" / "claude_live" / "combat_memory.json"
 
-# Scenario parameters live in tables/scenario.json (one file per campaign, the
-# commander prompt stays generic); environment variables still override.
-try:
-    SCENARIO = json.loads((HERE / "tables" / "scenario.json").read_text(encoding="utf-8"))
-except (OSError, ValueError):
-    SCENARIO = {}
+# Scenario parameters live in one file per campaign (scenario.py), the commander
+# prompt stays generic; environment variables still override.
+SCENARIO = scenario.load()
 # Staff default (the commander may decide otherwise): the enemy we attack.
 PRIMARY_TARGETS = set(filter(None, os.environ.get(
     "COMMANDER_PRIMARY_TARGETS", ",".join(SCENARIO.get("primary_targets", []))).split(",")))

@@ -32,6 +32,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "calling"))
 
+import scenario  # noqa: E402
+
 OUT = ROOT / "research" / "claude_live"
 PROGRESS = OUT / "loop_progress.jsonl"
 STATUS = OUT / "loop_status.json"
@@ -200,11 +202,8 @@ def main(argv=None) -> int:
     ap.add_argument("--save-moments", action="store_true",
                     help="at key moments save in the background (CC_ prefix) and keep going")
     ap.add_argument("--max-ticks", type=int, default=200)
-    try:  # the scenario's primary targets (tables/scenario.json), not a country written here
-        _scn = json.loads((ROOT / "calling" / "tables" / "scenario.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        _scn = {}
-    ap.add_argument("--targets", default=",".join(_scn.get("primary_targets") or []))
+    ap.add_argument("--scenario", help="another campaign than tables/scenario.json: a file or a name in tables/scenarios/")
+    ap.add_argument("--targets", help="the campaign is over when these have surrendered (default: those of the scenario)")
     ap.add_argument("--key-moments", action="store_true",
                     help="stop (paused) at typical turning points so the user can save a practice start")
     ap.add_argument("--watchdog", action="store_true", help=argparse.SUPPRESS)
@@ -213,6 +212,9 @@ def main(argv=None) -> int:
     if a.watchdog:
         return watchdog(a.parent)
 
+    if a.scenario:
+        os.environ[scenario.ENV] = str(scenario.path(a.scenario))  # every beat is a process of its own
+    a.targets = a.targets or ",".join(scenario.load().get("primary_targets") or [])
     targets = set(a.targets.split(","))
     OUT.mkdir(parents=True, exist_ok=True)
     if STOP.exists():

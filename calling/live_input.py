@@ -24,12 +24,10 @@ HERE=Path(__file__).resolve().parent
 
 
 def _scenario() -> dict:
-    """Campaign parameters (tables/scenario.json): primary targets and likely enemies come from
+    """Campaign parameters (scenario.py): primary targets and likely enemies come from
     the player's scenario file, never from country codes written in this code."""
-    try:
-        return json.loads((HERE / "tables" / "scenario.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    import scenario
+    return scenario.load()
 
 def _capture_once():
     os.environ['CLAUSEWITZ_ALLOW_POST']='0'
