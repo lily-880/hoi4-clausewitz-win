@@ -192,8 +192,9 @@ def _rtti_name_from_vtable(pe, vt_rva: int):
             return None
         col_rva = col_va - pe.image_base if col_va >= pe.image_base else col_va
         td_rva = struct.unpack_from("<I", pe.data, pe.rva_to_off(col_rva) + 0x0C)[0]
-        name = pe.data[pe.rva_to_off(td_rva) + 0x10 :].split(b"\0", 1)[0]
-        return name.decode("ascii", "replace")
+        start = pe.rva_to_off(td_rva) + 0x10
+        end = pe.data.find(b"\0", start)  # not data[start:].split(): that copied the rest of the file, 2 ms each time
+        return pe.data[start:end if end >= 0 else None].decode("ascii", "replace")
     except Exception:
         return None
 
