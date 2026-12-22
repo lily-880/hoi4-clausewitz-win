@@ -358,7 +358,9 @@ def orders(doc: dict, state: dict, busy: set, world=None, exclude=(), pview: dic
 
 def sorties(doc: dict, state: dict, busy: set, world=None, given=()) -> list[dict]:
     """Attacks of the guards nobody else has work for (`given`: the rows of this beat): on the weakest stack
-    next to their province, first on one that is not attacked yet. It is held where it is and wears out."""
+    next to their province, first on one that is not attacked yet. It is held where it is and wears out.
+    Across a river only together with others: alone a division lost 6.6 organisation a day there and took
+    1.3; without a river 1.3 and 4.8 (one against one), 3.5 and 2 x 2.9 (one against two; 113 battle days)."""
     st = state.get("guards") or {}
     told = {r["unit_id"] for r in given}
     free = [u for u in st.get("free") or [] if u not in told]
@@ -370,8 +372,9 @@ def sorties(doc: dict, state: dict, busy: set, world=None, given=()) -> list[dic
     out = []
     for uid in sorted(free, key=lambda u: -(g.units[u].get("organization") or 0)):
         q = g.units[uid]["province_id"]
-        rows = [(attacked[x] > 0, g.seen[x], bool((river.get(q) or {}).get(str(x))), x) for x in g.stacks(q)
-                if g.seen[x] <= SORTIE_MAX or attacked[x]]
+        wet = {x for x in g.stacks(q) if (river.get(q) or {}).get(str(x))}
+        rows = [(attacked[x] > 0, x in wet, g.seen[x], x) for x in g.stacks(q)
+                if attacked[x] >= (2 if x in wet else 1) or (g.seen[x] <= SORTIE_MAX and x not in wet)]
         if rows:
             x = min(rows)[-1]
             attacked[x] += 1

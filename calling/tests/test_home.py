@@ -194,8 +194,11 @@ class GuardTest(unittest.TestCase):
 
     def test_guards_without_work_attack_the_weakest_stack_next_to_them(self):
         near = [x for x in mg.land_neighbours(DOOR) if x in LAND]
-        def attacks(stacks, org=70.0, given=(), combats=()):
+        def attacks(stacks, org=70.0, given=(), combats=(), river=()):
             doc = units([(1, DOOR, org)], foes=list(stacks))
+            for p in doc["world"]["provinces"]:
+                if p["province_id"] == DOOR:
+                    p["has_river_crossing"] = {str(x): True for x in river}
             doc["world"]["combats"] = list(combats)
             w, state, busy = World(stacks), {"guards": {"at": {"1": [DOOR, START.isoformat()]}}}, set()
             rows = self.run_home(doc, w, state, busy=busy)[0]
@@ -203,6 +206,9 @@ class GuardTest(unittest.TestCase):
         self.assertEqual(attacks({FOE: 1}), [(1, FOE)])
         self.assertEqual(attacks({FOE: home.SORTIE_MAX + 1}), [])                      # too many for one
         self.assertEqual(attacks({FOE: 1}, org=home.MIN_ORG - 5), [])                  # it rests
+        self.assertEqual(attacks({FOE: 1}, river=[FOE]), [])                           # not alone across a river
+        together = [{"province_id": FOE, "attacker_unit_ids": [100, 101], "defender_unit_ids": [900]}]
+        self.assertEqual(attacks({FOE: 1}, river=[FOE], combats=together), [(1, FOE)])
         self.assertEqual(attacks({FOE: 1}, given=[{"type": "attack", "unit_id": 1, "target": 9}]), [])  # it has work
         if len(near) > 1:
             other = next(x for x in near if x != FOE)
