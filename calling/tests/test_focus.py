@@ -225,6 +225,56 @@ class FocusTest(unittest.TestCase):
         self.assertEqual(len({r["unit_id"] for r in rows}), len(rows))
 
 
+class EndgameTest(unittest.TestCase):
+    def test_the_cities_that_complete_the_points_soonest(self):
+        # hybrid run 1 at 94.9 %: 5.1 points missing, one city worth 4.3 and small ones next to us
+        cities = [(1, 4.28, 4.0), (2, 0.92, 5.0), (3, 0.92, 5.5), (4, 2.6, 11.0), (5, 2.6, 14.0)]
+        self.assertEqual(focus.finishing_cities(5.1, cities), {1, 2})
+        self.assertEqual(focus.finishing_cities(4.0, cities), {1})
+        self.assertEqual(focus.finishing_cities(20.0, cities), set())  # not all of them together
+        # a quick small city the slower big one makes needless is dropped
+        self.assertEqual(focus.finishing_cities(4.0, [(1, 1.0, 1.0), (2, 4.5, 3.0)]), {2})
+
+    def near_the_end(self, need):
+        q = next(q for q in ring(TARGET) if dry(q, TARGET))
+        doc = stand(fresh(), {q: 14})
+        doc["_ext"]["surrender"] = {"POL": {"progress_pct": 100.0 - need}}
+        top = doc["_ext"]["topology"]
+        top["key_targets"] = [{"province_id": TARGET, "victory_points": 5, "owner": "POL", "hops_from_our_land": 1,
+                               "surrender_gain_pct": 4.3}]
+        return doc
+
+    def test_a_finishing_city_counts_more(self):
+        live = FakeLive({p: (1 if p == TARGET else 9) for p in BORDER})
+        _, far = focus.focus_orders(self.near_the_end(40.0), {}, set(), live)
+        _, near = focus.focus_orders(self.near_the_end(4.0), {}, set(), live)
+        a, b = (next(r for r in rep if r["target"] == TARGET) for rep in (far, near))
+        self.assertFalse(a["finish"])
+        self.assertTrue(b["finish"])
+        self.assertGreater(b["value"], 2 * a["value"])
+
+    def test_the_commanders_main_effort_counts_more_while_it_lasts(self):
+        live = FakeLive({p: (1 if p == TARGET else 9) for p in BORDER})
+        value = lambda state: next(r for r in focus.focus_orders(self.near_the_end(40.0), state, set(), live)[1]
+                                   if r["target"] == TARGET)["value"]
+        plain = value({})
+        self.assertGreater(value({"main_effort": {"target": TARGET, "until": "1939-09-30T00:00:00"}}), 1.5 * plain)
+        self.assertEqual(value({"main_effort": {"target": TARGET, "until": "1939-08-01T00:00:00"}}), plain)
+
+    def test_outlook_lists_the_cities_with_their_defence_and_the_days_they_take(self):
+        live = FakeLive({p: (1 if p == TARGET else 9) for p in BORDER})
+        doc = self.near_the_end(40.0)
+        doc["_ext"]["topology"]["key_targets"].append({"province_id": 999999, "victory_points": 5, "owner": "POL",
+                                                       "hops_from_our_land": 4, "surrender_gain_pct": 4.3})
+        state = {}
+        rows = {r["province_id"]: r for r in focus.outlook(doc, state, live)}
+        self.assertTrue(rows[TARGET]["next_to_us"])
+        self.assertEqual((rows[TARGET]["defenders"], rows[TARGET]["near"]), (1, 14))
+        self.assertLess(rows[TARGET]["days"], focus.MAX_DAYS_CITY)
+        self.assertEqual(rows[999999]["days"], 3 * focus.DAYS_PER_HOP + focus.DAYS_CITY)
+        self.assertEqual(state, {})  # a look, not a move
+
+
 class GarrisonTest(unittest.TestCase):
     def test_divisions_standing_on_a_defended_border_stay_there(self):
         doc = fresh()
