@@ -60,6 +60,14 @@ def plan_paths(session) -> dict[int, dict[int, list[int]]]:
     return out
 
 
+def enemy_divisions(doc: dict, world) -> dict[str, int | None]:
+    """Divisions left of every enemy we attack: whether its army is being destroyed or only pushed."""
+    try:
+        return {t: world.division_count(t) for t in sorted(grab.offensive_enemies(doc))}
+    except Exception:  # noqa: BLE001 - a figure for the log only
+        return {}
+
+
 def fronts_summary(pview: dict) -> list[dict]:
     """Each formation's fronts as the beat began: plan, executing, size, arrow targets (for the log)."""
     out = []
@@ -171,6 +179,7 @@ def decide(input_doc: dict, hook=None, log_dir: Path = LOG_DIR, tag: str = "è§„å
            "reset_tables": reset, "plan_orders": res["plan_orders"], "notes": res["notes"],
            "unit_orders": out["orders"], "dropped": dropped, "lost_home": lost,
            "focus": focus_report, "front_seen": input_doc.get("_front_seen"),
+           "enemy_divisions": enemy_divisions(input_doc, world),
            "state": {k: v for k, v in res["state"].items() if k != "events"},
            "recent_events": res["state"].get("events", [])[-6:]}
     (log_dir / f"rules_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json").write_text(

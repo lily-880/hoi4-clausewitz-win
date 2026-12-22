@@ -343,6 +343,7 @@ def decide(input_doc: dict) -> dict:
     log = {"at": datetime.now().isoformat(timespec="seconds"), "game": meta.get("game_time"), "reset_tables": reset,
            "fronts": decide_rules.fronts_summary(pview),
            "lost_home": lost, "unit_orders": orders, "dropped": dropped, "front_seen": input_doc.get("_front_seen"),
+           "enemy_divisions": decide_rules.enemy_divisions(input_doc, world),
            "state": {k: v for k, v in state.items() if k != "events"}, **rec}
     (LOG_DIR / f"hybrid_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json").write_text(
         json.dumps(log, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
