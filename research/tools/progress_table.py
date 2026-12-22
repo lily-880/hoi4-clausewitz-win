@@ -1,6 +1,8 @@
 """Surrender progress of every recorded run on the same scale (100 = capitulation), one row per day,
 next to the player's demonstrations. The demo recorder stored the occupied share; the game divides
-that by the surrender limit (80 % here), so the two must not be compared directly.
+that by the surrender limit (80 % here), so the two must not be compared directly. It also read the
+clock first and the figures last, while the game ran on: they belong to the time of the next record
+(the date drawn in its screenshots proves it: the one named 08-16 23h shows 08-20 13h).
 Usage: python -I research/tools/progress_table.py [since 20261217]"""
 import json, sys, glob
 from datetime import datetime, timedelta
@@ -29,11 +31,12 @@ demos = []
 for name in ("20261127_005423", "demo2"):
     rows = [json.loads(l) for l in (ROOT / f"research/claude_live/demo/{name}/record.jsonl").read_text(encoding="utf-8").splitlines()]
     out = []
-    for d in rows:
+    def when(d):
+        day, h = d["game"].split(" "); return datetime.fromisoformat(day) + timedelta(hours=int(h[:-1]))
+    rows = [d for d in rows if when(d) < datetime(1939, 9, 20)]
+    for d, later in zip(rows, rows[1:] + rows[-1:]):
         x = (d.get("surrender_fast") or {}).get("POL")
-        if not x: continue
-        day, h = d["game"].split(" "); t = datetime.fromisoformat(day) + timedelta(hours=int(h[:-1]))
-        if t < datetime(1939, 9, 20): out.append((t, round(min(100.0, x["occupied_pct"] / 0.8), 1), 80.0, x["provinces"], name))
+        if x: out.append((max(when(d), when(later)), round(min(100.0, x["occupied_pct"] / 0.8), 1), 80.0, x["provinces"], name))
     demos.append(sorted(out))
 print("门槛", sorted({x[2] for r in runs for x in r if x[2]}))
 cols = [("演示1", demos[0]), ("演示2", demos[1])] + list(zip(names, runs))

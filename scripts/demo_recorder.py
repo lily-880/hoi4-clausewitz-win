@@ -228,6 +228,11 @@ def main() -> int:
                 row["surrender_fast"] = quick_surrender(s_)
             except (Exception, SystemExit) as e:
                 row["fast_error"] = f"{type(e).__name__}: {e}"[:120]
+            try:  # the game ran on while all this was read: positions and surrender belong to this
+                after = clock()  # date, not to "game" (2026-11-27: up to four days apart)
+                row["game_after"] = f"{after.get('ui_date')} {after.get('ui_hour')}h"
+            except (Exception, SystemExit):
+                pass
             with (OUT / "record.jsonl").open("a", encoding="utf-8") as f:
                 f.write(json.dumps(row, ensure_ascii=False) + chr(10))
             last_rec = h

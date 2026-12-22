@@ -36,5 +36,5 @@ for f in sorted(glob.glob("research/claude_live/tick_*_capture.json")):
         if b is None:
             print(f"     {p}: 不挨着我军 我方邻省{near}")
             continue
-        gain, chosen, days = fld.reinforce(b)
-        print(f"     {p}: 守{b.d} 组织{b.org:.0f} 已攻{b.count()} 现{min(99,b.days()):.1f}天 可加{len(chosen)}→{min(99,days):.1f}天 上限{b.limit} 价{b.value:.1f} 收益{gain:.2f} 下令{mine_} 邻{near} 留{ {q: fld.must_stay(q,p) for q in b.wet} }")
+        gain, chosen, walkers, days = fld.reinforce(b, focus.MAX_MOVES)
+        print(f"     {p}: 守{b.d} 组织{b.org:.0f} 已攻{b.count()} 现{min(99,b.days()):.1f}天 可加{len(chosen)} 可调{len(walkers)}→{min(99,days):.1f}天 上限{b.limit} 价{b.value:.1f} 收益{gain:.2f} 下令{mine_} 邻{near} 留{ {q: fld.must_stay(q,p) for q in b.wet} }")
