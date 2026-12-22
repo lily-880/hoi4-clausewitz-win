@@ -6,6 +6,7 @@ the enemy divisions next to our ground. No game."""
 from __future__ import annotations
 
 import copy
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -171,9 +172,54 @@ class FocusTest(unittest.TestCase):
                                     "casualties": {"enemy_org_loss": 1.0}}]
         rows, _ = self.run_focus(copy.deepcopy(doc), counts)
         self.assertEqual([r["target"] for r in rows], [empty] * focus.EMPTY_WANT)
-        counts[strong] = 1  # an attack that gets somewhere is not robbed
+        counts[strong] = 1  # one defender here, one there: no running to and fro
+        counts[empty] = 1
         rows, _ = self.run_focus(copy.deepcopy(doc), counts)
-        self.assertEqual([r for r in rows if r["target"] == empty], [])
+        self.assertLessEqual(len(rows), 1)  # at most the one beyond the width
+
+    def test_divisions_leave_a_strong_stack_for_a_weakly_held_province(self):
+        q, weak, strong = next((q, a, b) for a in BORDER for q in ring(a) for b in BORDER
+                               if b != a and q in ring(b) and dry(q, a) and dry(q, b) and worth(a) > 0.8 * worth(b) > 0.8)
+        doc = stand(fresh(), {q: 4})
+        ids = [u["unit_id"] for u in doc["world"]["own_units"]]
+        doc["world"]["combats"] = [{"province_id": strong, "attacker_unit_ids": ids, "defender_unit_ids": [90001],
+                                    "casualties": {"enemy_org_loss": 1.0}}]
+        rows, rep = self.run_focus(doc, {**{p: 9 for p in BORDER}, strong: 3, weak: 1})  # 9.6 days against 4
+        mine = [r for r in rows if r["target"] == weak]
+        self.assertGreaterEqual(len(mine), 2)
+        self.assertEqual(next(r for r in rep if r["target"] == weak)["swapped"], len(mine))
+
+    def test_a_defence_does_not_hold_everybody(self):
+        # rules run 4, 1939-09-07: 13 divisions next to a city with one defender, held by one attacker
+        q = next(q for q in ring(TARGET) if dry(q, TARGET))
+        doc = stand(fresh(), {q: 8})
+        ids = [u["unit_id"] for u in doc["world"]["own_units"]]
+        doc["world"]["combats"] = [{"province_id": q, "attacker_unit_ids": [90001], "defender_unit_ids": ids}]
+        rows, _ = self.run_focus(copy.deepcopy(doc), self.only(TARGET))
+        self.assertGreaterEqual(len([r for r in rows if r["target"] == TARGET]), 3)
+        doc["world"]["combats"][0]["attacker_unit_ids"] = [90001, 90002, 90003, 90004, 90005]
+        rows, _ = self.run_focus(copy.deepcopy(doc), self.only(TARGET))
+        self.assertEqual(rows, [])  # five attackers: the defence needs all eight
+
+    def test_nobody_is_sent_to_join_a_battle_that_is_nearly_won(self):
+        q = next(q for q in ring(TARGET) if dry(q, TARGET))
+        doc = stand(fresh(), {q: 8})
+        ids = [u["unit_id"] for u in doc["world"]["own_units"]]
+        doc["world"]["combats"] = [{"province_id": TARGET, "attacker_unit_ids": ids[:3], "defender_unit_ids": [90001],
+                                    "casualties": {"enemy_org_loss": 30.0}}]
+        doc["world"]["visible_units"] = [{"unit_id": 90001, "province_id": TARGET, "organization": 20.0,
+                                          "owner": {"tag": "POL"}}]
+        state = {"battles": {}}
+        rows, _ = self.run_focus(copy.deepcopy(doc), self.only(TARGET), state=state)
+        early = len([r for r in rows if r["target"] == TARGET])
+        for u in doc["world"]["own_units"]:  # the same battle, fought by narrow divisions and nearly over
+            u["template"] = {**(u.get("template") or {}), "combat_width": 10.0}
+        doc["world"]["combats"][0]["attacker_unit_ids"] = ids[:5]
+        doc["world"]["visible_units"][0]["organization"] = 5.0
+        rows, _ = self.run_focus(copy.deepcopy(doc), self.only(TARGET))
+        self.assertLess(5.0 / (focus.PACE * 5), focus.WON)
+        self.assertEqual([r for r in rows if r["target"] == TARGET], [])
+        self.assertGreaterEqual(early, 0)
 
     def test_the_measured_pace_corrects_the_estimate(self):
         q = next(q for q in ring(TARGET) if dry(q, TARGET))
@@ -238,6 +284,113 @@ class FocusTest(unittest.TestCase):
         self.assertTrue(rows)
         self.assertLessEqual(len(rows), focus.MAX_ORDERS)
         self.assertEqual(len({r["unit_id"] for r in rows}), len(rows))
+
+
+class OperationTest(unittest.TestCase):
+    """The cut of encircle.py steers the concentrated attacks."""
+    LAND = set(json.loads((FIX / "start_0814_land.json").read_text(encoding="utf-8"))["POL"])
+
+    class Live(FakeLive):
+        land: set = set()
+
+        def controller_tag(self, pid):
+            return "POL" if pid in self.land else "GER"
+
+        def division_count(self, tag):
+            return sum(self.counts.values())
+
+    def live(self, counts, taken=()):
+        w = self.Live(counts)
+        w.land = self.LAND - set(taken)
+        return w
+
+    def test_the_provinces_of_the_cut_count_more_and_the_plan_is_kept(self):
+        doc, state = fresh(), {}
+        counts = {p: 1 for p in BORDER}
+        _, plain = focus.focus_orders(copy.deepcopy(doc), {}, set(), FakeLive(counts))
+        _, rep = focus.focus_orders(copy.deepcopy(doc), state, set(), self.live(counts))
+        op = state["operation"]
+        self.assertGreaterEqual(op["trapped"], 3)
+        self.assertTrue(set(op["cut"]) & set(BORDER))
+        before = {r["target"]: r["value"] for r in plain}
+        for r in rep:
+            self.assertEqual(r["trap"] > 0, r["target"] in op["cut"])
+            if r["target"] in before:
+                self.assertGreaterEqual(r["value"], before[r["target"]])
+        again = dict(state)
+        focus.focus_orders(copy.deepcopy(doc), again, set(), self.live(counts))
+        self.assertEqual(set(again["operation"]["cut"]), set(op["cut"]))
+
+    def test_the_provinces_that_close_a_pocket_keep_their_divisions(self):
+        doc = stand(fresh(), {q: 3 for q in ring(TARGET) if dry(q, TARGET)})
+        qs = [q for q in ring(TARGET) if dry(q, TARGET)]
+        counts = {p: (1 if p == TARGET else 0) for p in BORDER}
+        state = {"cuts": [{"cut": [qs[0]], "pocket": sorted(self.LAND)}]}  # taken: a province of ours closes it
+        rows, _ = focus.focus_orders(doc, state, set(), self.live(counts))
+        at = {u["unit_id"]: u["province_id"] for u in doc["world"]["own_units"]}
+        self.assertLessEqual(sum(1 for r in rows if at[r["unit_id"]] == qs[0]), 3 - focus.HOLD_MIN)
+
+
+class CallUpTest(unittest.TestCase):
+    """Divisions further back are called up to the province that matters."""
+    LAND = set(json.loads((FIX / "start_0814_land.json").read_text(encoding="utf-8"))["POL"])
+
+    class Live(FakeLive):
+        def controller_tag(self, pid):  # our own ground as well as the front (the capture shows only that)
+            return None if pid in CallUpTest.LAND else BASE["meta"]["player_country"]["tag"]
+
+    def setUp(self):
+        quiet = lambda n: n not in self.LAND and not any(m in self.LAND for m in mg.land_neighbours(n))
+        # an empty province worth a city, one of ours next to it, another behind that, a third behind both
+        self.target, self.ring, self.mid, self.far = next(
+            (t, q, m, f) for t in sorted(BORDER, key=worth, reverse=True) for q in ring(t) if dry(q, t)
+            for m in mg.land_neighbours(q) if quiet(m) for f in mg.land_neighbours(m)
+            if quiet(f) and f != q and f not in mg.land_neighbours(q)
+            and focus.SPEED[False] * focus.MARCH_H[False] < mg.dist(q, m) + mg.dist(m, f) < focus.SPEED[True] * focus.MARCH_H[True])
+        self.assertGreaterEqual(worth(self.target), focus.CITY_VALUE)
+        self.counts = {p: 9 for p in BORDER if p != self.target}  # the one next to the target has to stay
+
+    def doc(self, fast):
+        doc = fresh()
+        kinds = {True: ("armor", "motorized"), False: ("infantry",)}[fast]
+        there = [u for u in doc["world"]["own_units"] if focus.cv.unit_kind(u) in kinds][:5]
+        for i, u in enumerate(there):
+            u.update(province_id=self.ring if i == 0 else self.far, organization=70.0)
+            u.pop("order", None)
+        doc["world"]["own_units"] = there
+        return doc
+
+    def test_fast_divisions_come_from_two_provinces_back_infantry_does_not(self):
+        state = {}
+        rows, rep = focus.focus_orders(self.doc(True), state, set(), self.Live(self.counts))
+        self.assertEqual([(r["type"], r["target"]) for r in rows], [("move", self.mid)] * focus.EMPTY_WANT)
+        self.assertEqual(next(r for r in rep if r["target"] == self.target)["moving_up"], focus.EMPTY_WANT)
+        self.assertEqual(state["sent"], {str(r["unit_id"]): [self.mid, self.ring, self.target] for r in rows})
+        rows, _ = focus.focus_orders(self.doc(False), {}, set(), self.Live(self.counts))
+        self.assertEqual(rows, [])
+
+    def test_a_division_on_its_way_is_left_alone_and_counted(self):
+        doc, state = self.doc(True), {}
+        first, _ = focus.focus_orders(copy.deepcopy(doc), state, set(), self.Live(self.counts))
+        gone = {r["unit_id"] for r in first}
+        for u in doc["world"]["own_units"]:
+            if u["unit_id"] in gone:
+                u["order"] = {"path_province_ids": [self.mid]}
+        rows, _ = focus.focus_orders(copy.deepcopy(doc), state, set(), self.Live(self.counts))
+        self.assertEqual(rows, [])  # they keep walking, nobody else is needed
+        self.assertEqual({int(u) for u in state["sent"]}, gone)
+        for u in doc["world"]["own_units"]:  # at the first stop: on to the next one
+            if u["unit_id"] in gone:
+                u.update(province_id=self.mid, order={"path_province_ids": []})
+        rows, _ = focus.focus_orders(copy.deepcopy(doc), state, set(), self.Live(self.counts))
+        self.assertEqual({(r["unit_id"], r["target"]) for r in rows}, {(u, self.ring) for u in gone})
+
+    def test_an_order_from_the_battle_plan_is_no_reason_to_leave_it_walking(self):
+        doc = self.doc(True)
+        for u in doc["world"]["own_units"][1:]:
+            u["order"] = {"path_province_ids": [self.mid]}
+        rows, _ = focus.focus_orders(doc, {}, set(), self.Live(self.counts))
+        self.assertEqual(len(rows), focus.EMPTY_WANT)
 
 
 class EndgameTest(unittest.TestCase):

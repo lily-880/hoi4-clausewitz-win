@@ -16,10 +16,23 @@ organisation lost per day against what stood in the battle):
 So every battle has a number of days left: enemy organisation / what we take per day. Each beat
 this module looks at the enemy provinces next to us and sends idle divisions where they shorten
 the way to victory most, weighted by what the province is worth: its victory points, those of the
-cities behind it, a pocket to clear. New directions without a river come first, the width is
-filled and not more, and an attack that would still take too long is not reinforced. Divisions
-beyond the width of a battle, or in a hopeless one, may be taken for a better target. Divisions
-one province further back move up when a valuable target has room for more than stand next to it.
+cities behind it, the divisions trapped by taking it (encircle.py), a pocket to clear. New
+directions without a river come first, the width is filled and not more, and an attack that would
+still take too long is not reinforced.
+
+Divisions further back are called up when a valuable target has room for more than stand next to
+it, the fast ones from as far as two days' march, province by province. In rules run 4 a province
+behind the enemy's front stood empty from 1939-08-22 to 08-23, the one division of ours next to it
+had to hold its own ground, and eight fast divisions within a day's march got no order: over the
+whole run the 18 fast divisions got 23 orders, the infantry 286. A division on its way is left
+alone until it is there.
+
+A division may be taken out of the battle it is in: when it stands beyond the width, when the
+battle is hopeless, and when it is worth SWAP times as much elsewhere - an attack on a strong stack
+is left for a weakly held or empty province next to it. Nor does a defence hold everybody: in rules
+run 4 (1939-09-07 .. 09-09) one enemy division attacked a province next to the capital, the 13 to
+21 divisions of ours in it counted as defenders and none of them attacked the capital, which had
+one tired defender and would have ended the war. The defence keeps HOLD divisions per attacker.
 
 Forts, supply, air support and the like show in what a battle really took since the last beat:
 the measured pace corrects the estimate for that province.
@@ -36,11 +49,13 @@ defence borders are never used; a province with an enemy stack next to it keeps 
 Enemy divisions are counted as a player sees them (doctrine.front_seen)."""
 from __future__ import annotations
 
+import heapq
 import math
 from datetime import datetime
 
 import commander_view as cv
 import doctrine
+import encircle
 import grab
 import map_geometry as mg
 import staff
@@ -60,8 +75,20 @@ MAX_DAYS = 4.0                # an attack is worth reinforcing when it then take
 MAX_DAYS_CITY = 10.0          # ... or this long, for a province worth CITY_VALUE or more
 CITY_VALUE = 3.0              # surrender points (own ones and those in reach, see value_of)
 HOPELESS_DAYS = 15.0          # divisions in a battle with this long to go may be taken away
+SWAP = 2.0                    # so may one that is worth this many times as much in another battle
+DAYS_IN = 1.0                 # to walk into a province once its defenders are beaten
+WON = 0.5                     # days: a battle this close to its end needs nobody else
+SPEED = {True: 1.0, False: 0.46}    # map units an hour of fast divisions / on foot (measured in our runs)
+MARCH_H = {True: 48.0, False: 36.0}  # hours' march a division is called from
+CALL_UP_FROM = 1.0            # value a held target needs to call divisions up; an empty one: CITY_VALUE
+FORCE = 3                     # an attack begins in earnest when this many divisions are there ...
+LATE = 4.0                    # ... days counted when so many cannot be there within their MARCH_H
+MAX_WANT = 6                  # divisions sent through an empty province of the cut at most
+HOLD = 1.5                    # divisions a defence keeps for every attacker ...
+HOLD_MIN = 2                  # ... and at least; as many stay in a province that closes a pocket
 BASE_VALUE = 0.4              # any province: it opens the line
-POCKET_VALUE = 1.0            # a province of an encircled pocket: clearing it frees our divisions
+POCKET_VALUE = 1.0            # an encircled division: destroyed when beaten, and ours around it are free
+TRAP_VALUE = 1.0              # a division trapped by the cut we are working on (encircle.py)
 REACH = 15.0                  # map units over which a city's worth spreads to the provinces before it
 MIN_GAIN = 0.03               # surrender points per day an added division must be worth
 MIN_STEP = 0.4                # divisions' worth of pace the next division must add (else: width full)
@@ -77,10 +104,18 @@ DAYS_PER_HOP = 3.0            # our advance: days per province on the way to a c
 DAYS_CITY = 5.0               # a city whose defence we cannot judge yet
 
 
-def value_of(pid: int, cities: list[tuple[int, float]], pocket: set[int]) -> float:
+def power(u: dict) -> float:
+    """What this division takes from the enemy compared with an average one (5411 battle days of our
+    records): armour half as much again, short of supply or tired less."""
+    s = (u.get("supply") or {}).get("ratio")
+    return (1.4 if staff.is_armor(u) else 1.0) * (0.7 if s is not None and s < 0.5 else 1.0) * \
+        (0.85 if (u.get("organization") or 0) < 55 else 1.0)
+
+
+def value_of(pid: int, cities: list[tuple[int, float]], pocket: set[int], seen: dict | None = None) -> float:
     """Surrender points in reach of this province: its own and, fading with distance, those of
-    the enemy cities behind it."""
-    v = BASE_VALUE + (POCKET_VALUE if pid in pocket else 0.0)
+    the enemy cities behind it; for a pocket the divisions in it."""
+    v = BASE_VALUE + (POCKET_VALUE * max(1, (seen or {}).get(pid, 0)) if pid in pocket else 0.0)
     a = mg.xy(pid)
     for city, gain in cities:
         if city == pid:
@@ -143,15 +178,42 @@ class _Battle:
         self.pace = 1.0                   # measured / estimated
         self.added: list[int] = []
         self.moves: list[int] = []
+        self.swapped = 0                  # of those added, taken out of another battle
         self.before = 0.0
+        self.want = EMPTY_WANT            # divisions to send when nobody defends it
+        self.trap = 0.0                   # what the cut (encircle.py) adds to its value
+
+    def strength_of(self, at: dict[int, int]) -> float:
+        dry = sum(n for q, n in at.items() if not self.wet.get(q))
+        wet = sum(n for q, n in at.items() if self.wet.get(q))
+        return front_strength(dry, wet, sum(1 for n in at.values() if n > 0), self.terrain, self.width)
 
     def strength(self, extra: int | None = None) -> float:
         at = dict(self.at)
         if extra is not None:
             at[extra] = at.get(extra, 0) + 1
-        dry = sum(n for q, n in at.items() if not self.wet.get(q))
-        wet = sum(n for q, n in at.items() if self.wet.get(q))
-        return front_strength(dry, wet, sum(1 for n in at.values() if n), self.terrain, self.width)
+        return self.strength_of(at)
+
+    def rate(self, strength: float) -> float:
+        """Surrender points a day an attack of this strength is worth: the province's value over the
+        days to beat the defenders and walk in. More divisions help little once it is nearly won."""
+        return self.value / (self.days(strength) + DAYS_IN) if strength > 0 else 0.0
+
+    def nth(self, n: int) -> float:
+        """What the n-th division sent into an empty province is worth: the first ones take it, the
+        others hold it and go on along the cut."""
+        return self.value / EMPTY_WANT if n <= EMPTY_WANT else self.trap / self.want if n <= self.want else 0.0
+
+    def gain_from(self, q: int) -> float:
+        """... that one more division from q adds."""
+        return self.nth(self.count() + 1) if self.d <= 0 else self.rate(self.strength(q)) - self.rate(self.strength())
+
+    def loss_from(self, q: int, gone: dict[int, int]) -> float:
+        """... that are lost when one from q leaves, after `gone` (province -> divisions) left already."""
+        if self.d <= 0:
+            return self.value / EMPTY_WANT
+        at = {p: n - gone.get(p, 0) for p, n in self.at.items()}
+        return self.rate(self.strength_of(at)) - self.rate(self.strength_of({**at, q: at.get(q, 0) - 1}))
 
     def step(self, q: int) -> float:
         """What one more division from q adds."""
@@ -215,7 +277,10 @@ class _Field:
         self.enemies = grab.offensive_enemies(doc)
         self.battles: dict[int, _Battle] = {}
         self.rows_at: dict[int, list[dict]] = {}
+        self.calls: dict[int, dict] = {}
         self.finish: set[int] = set()
+        self.closing: set[int] = set()        # our provinces that close a pocket
+        self.kept: set[int] = set()           # battles nobody is taken from (reinforced this beat)
         if not self.enemies:
             return
         self.held = held = {e["province_id"]: (e.get("controller") or {}).get("tag")
@@ -227,15 +292,21 @@ class _Field:
         # who fights where
         att: dict[int, set] = {}
         dfn: dict[int, set] = {}
-        defending: set = set()
+        pinned: set = set()
+        self.hold: dict[int, int] = {}        # our province under attack -> divisions its defence keeps
         for c in w.get("combats") or []:
             p = c.get("province_id")
             if p in held:
                 att.setdefault(p, set()).update(u for u in c.get("attacker_unit_ids") or [] if u in units)
                 dfn.setdefault(p, set()).update(c.get("defender_unit_ids") or [])
             else:
-                defending.update(c.get("defender_unit_ids") or [])
+                ours = [u for u in c.get("defender_unit_ids") or [] if u in units]
+                if ours:
+                    pinned.update(ours)
+                    self.hold[p] = self.hold.get(p, 0) + math.ceil(HOLD * len(c.get("attacker_unit_ids") or []))
+        self.hold = {p: max(HOLD_MIN, n) for p, n in self.hold.items()}
         self.attacking = {u: p for p, us in att.items() for u in us}
+        self.place = {uid: u.get("province_id") for uid, u in units.items()}
         self.seen: dict[int, int] = {}
         for tag in set(held.values()) - {None}:
             for pid, n in doctrine.front_seen(doc, world, tag).items():
@@ -245,6 +316,10 @@ class _Field:
         known = hasattr(world, "divisions_in")  # else only battles tell how many defenders there are
 
         self.present: dict[int, int] = {}
+        self.coming: dict[int, int] = {}  # our province -> divisions we called there, still on their way
+        walking: set = set()
+        sent = state.get("sent") or {}    # division -> [the next province on its way, where it is needed, target]
+        self.goal = {int(u): s[2] for u, s in sent.items()}
         heading: dict[int, set] = {}  # divisions on the march into an enemy province, no battle yet
         for uid, u in units.items():
             q = u.get("province_id")
@@ -254,9 +329,19 @@ class _Field:
             route = (u.get("order") or {}).get("path_province_ids") or []
             if route and route[-1] in held and uid not in self.attacking:
                 heading.setdefault(route[-1], set()).add(uid)
+            elif route and (sent.get(str(uid)) or [None])[0] == route[-1]:
+                to = sent[str(uid)][1]
+                self.coming[to] = self.coming.get(to, 0) + 1
+                walking.add(uid)
+        self.sent = {str(uid): sent[str(uid)] for uid in walking}
 
         own_border = (doc.get("_ext") or {}).get("own_border") or []
         self.foreign = {b["province_id"] for b in own_border if b.get("friendly_controller")}
+        me = (doc.get("meta") or {}).get("player_country") or {}
+        self.ours = {p["province_id"] for p in w.get("provinces") or []
+                     if (p.get("controller") or {}).get("index") == me.get("index")} | set(self.present)
+        self.me, self.tag_of = me.get("tag"), getattr(world, "controller_tag", None)
+        self.ways: dict[int, dict[int, tuple[float, int]]] = {}
         neutral = {tag: doctrine.no_attack_from(doc, world, tag) for tag in self.enemies}
         for p, tag in held.items():
             if tag not in self.enemies or not (known or p in att):
@@ -282,7 +367,7 @@ class _Field:
 
         # who may be sent: idle ones; then the surplus of overcrowded battles, those in hopeless ones
         guarded = {p["prov"] for s in cv.border_sections(doc) if s["role"] == "home_defense" for p in s["provinces"]}
-        barred = set(exclude) | defending | {u for us in heading.values() for u in us}
+        barred = set(exclude) | walking | {u for us in heading.values() for u in us}
         for r in (doc.get("feedback") or {}).get("last_orders") or []:
             if not r.get("accepted"):  # the game would not take its last order: leave it for a beat
                 barred.update(r.get("subject_ids") or [])
@@ -293,9 +378,11 @@ class _Field:
             org = u.get("organization") or 0
             if org < MIN_ORG or len((u.get("order") or {}).get("path_province_ids") or []) >= LONG_MARCH:
                 continue
-            self.rows_at.setdefault(q, []).append({"id": uid, "q": q, "from": self.attacking.get(uid), "org": org})
+            self.rows_at.setdefault(q, []).append({
+                "id": uid, "q": q, "from": self.attacking.get(uid), "org": org, "pinned": uid in pinned,
+                "fast": cv.unit_kind(u) in ("armor", "motorized"), "power": power(u)})
         for rows in self.rows_at.values():
-            rows.sort(key=lambda r: (r["from"] is not None, -r["org"]))
+            rows.sort(key=lambda r: (r["from"] is not None, r["pinned"], -r["power"], -r["org"]))
 
         # what each enemy province next to us is worth
         self.cities = [(k["province_id"], float(k.get("surrender_gain_pct") or k.get("victory_points") or 0),
@@ -304,6 +391,7 @@ class _Field:
         top = (doc.get("_ext") or {}).get("topology") or {}
         self.pocket = {p for pk in top.get("enemy_pockets") or [] if pk.get("owner") in self.enemies
                        for p in (pk.get("province_ids") or pk.get("sample") or [])}
+        self._operation(state, world)
         self.spare_of: dict[int, int] = {}
         self._values({})
         surrender = (doc.get("_ext") or {}).get("surrender") or {}
@@ -320,72 +408,220 @@ class _Field:
         if weight:
             self._values(weight)
 
+    def _operation(self, state: dict, world) -> None:
+        """The cut we are working on (encircle.py): its provinces next to us count more; those we
+        have taken stay held while the pocket behind them holds out."""
+        if not (self.battles and hasattr(world, "controller_tag") and hasattr(world, "divisions_in")):
+            return
+        try:
+            land = encircle.enemy_land(world.controller_tag, self.battles, set(self.held.values()) - {None})
+        except Exception:  # noqa: BLE001 - no operation is better than no orders
+            return
+        if not land:
+            return
+        ready = {p: self.delay(b) for p, b in self.battles.items()}
+        total = sum(world.division_count(t) or 0 for t in self.enemies) if hasattr(world, "division_count") else 0
+        hidden = len(land - set(self.battles))
+        rows = [dict(r) for r in state.get("cuts") or [] if set(r["pocket"]) & land]
+        op = encircle.choose(land, ready, self.seen, (state.get("operation") or {}).get("cut"),
+                             guess=min(1.0, max(0, total - sum(self.seen.values())) / hidden) if total and hidden else None)
+        state["operation"] = op
+        if op:
+            for r in rows:
+                if set(op["cut"]) <= set(r["cut"]):
+                    r["pocket"] = op["pocket"]
+                    break
+            else:
+                rows.append({"cut": op["cut"], "pocket": op["pocket"]})
+            touching = [self.battles[p] for p in op["cut"] if p in self.battles]
+            for b in touching:
+                b.trap = TRAP_VALUE * op["trapped"] * encircle.SURE ** len(op["cut"]) / (1.0 + op["days"] / 5.0)
+                b.want = min(MAX_WANT, max(EMPTY_WANT, math.ceil(HOLD_MIN * len(op["cut"]) / len(touching))))
+        state["cuts"] = rows[-4:]
+        self.closing = {p for r in rows for p in r["cut"] if p not in land}
+
     def _values(self, weight: dict[int, float]) -> None:
         cities = [(pid, gain * weight.get(pid, 1.0)) for pid, gain, _, _ in self.cities]
         for p, b in self.battles.items():
-            b.value = value_of(p, cities, self.pocket)
+            b.value = value_of(p, cities, self.pocket, self.seen) + b.trap
         # whatever the province is worth: with this long to go the divisions do more elsewhere (rules
         # run 4, 1939-08-24: two empty provinces on the way to the capital, and the divisions next to
         # them in an attack on three defenders that would have taken weeks)
         self.spare_of = {p: (b.count() if b.d and b.days() > HOPELESS_DAYS else b.surplus())
                          for p, b in self.battles.items()}
 
-    def threatened(self, q: int, target: int) -> bool:
-        """An enemy stack other than the target's stands next to q."""
-        return any(n != target and self.seen.get(n) for n in mg.land_neighbours(q) if n in self.held)
+    def mine(self, q: int) -> bool:
+        """Our own ground: divisions may be moved there."""
+        if q in self.held or q in self.foreign:
+            return False
+        if q not in self.ours and self.tag_of is not None and self.me and self.tag_of(q) == self.me:
+            self.ours.add(q)
+        return q in self.ours
+
+    def way(self, x: int) -> dict[int, tuple[float, int]]:
+        """Where divisions can come from to our province x over our own ground: province -> (map units
+        to walk, the next province on the way)."""
+        if x not in self.ways:
+            best, heap = {x: (0.0, x)}, [(0.0, x)]
+            while heap:
+                c, q = heapq.heappop(heap)
+                if c > best[q][0]:
+                    continue
+                for n in mg.land_neighbours(q):
+                    d = c + (mg.dist(q, n) or 15.0)
+                    if d <= SPEED[True] * MARCH_H[True] and (n not in best or d < best[n][0]) and self.mine(n):
+                        best[n] = (d, q)
+                        heapq.heappush(heap, (d, n))
+            self.ways[x] = best
+        return self.ways[x]
+
+    def callable(self, b: _Battle) -> dict[int, tuple[dict, dict[int, tuple[float, int]]]]:
+        """The divisions that can be called up to attack b, those next to it included: id -> (row, {our
+        province next to b: (hours to walk there, next province on the way)})."""
+        if b.pid in self.calls:
+            return self.calls[b.pid]
+        out: dict[int, tuple[dict, dict[int, tuple[float, int]]]] = {}
+        for x in b.wet:
+            for q, (d, hop) in (self.way(x) if x not in self.foreign else {x: (0.0, x)}).items():
+                for r in self.rows_at.get(q) or []:
+                    if d <= SPEED[r["fast"]] * MARCH_H[r["fast"]]:
+                        out.setdefault(r["id"], (r, {}))[1][x] = (d / SPEED[r["fast"]], hop)
+        self.calls[b.pid] = out
+        return out
+
+    def delay(self, b: _Battle) -> float:
+        """Days until an attack on b can begin in earnest (FORCE divisions there)."""
+        hours = sorted(min(h for h, _ in ways.values()) for _, ways in self.callable(b).values())
+        return hours[FORCE - 1] / 24.0 if len(hours) >= FORCE else LATE
+
+    def must_stay(self, q: int, target: int) -> int:
+        """Divisions that have to stay in our province q: its defence, a pocket it closes, one when an
+        enemy stack other than the target's stands next to it."""
+        n = max(self.hold.get(q, 0), HOLD_MIN if q in self.closing else 0)
+        return n or int(any(x != target and self.seen.get(x) for x in mg.land_neighbours(q) if x in self.held))
+
+    def loss(self, r: dict, taken) -> float:
+        """What the battle a division is in loses when it leaves, after those taken before."""
+        gone: dict[int, int] = {}
+        for x in taken:
+            if self.attacking.get(x) == r["from"]:
+                gone[self.place[x]] = gone.get(self.place[x], 0) + 1
+        return self.battles[r["from"]].loss_from(r["q"], gone)
+
+    def may_leave(self, r: dict, gain: float, taken) -> bool:
+        """May this division be sent where it is worth `gain`? Idle ones always."""
+        f = r["from"]
+        if f is None:
+            return True
+        if f not in self.battles or f in self.kept:
+            return False
+        if self.spare_of.get(f, 0) > sum(1 for x in taken if self.attacking.get(x) == f):
+            return True
+        # nearly won: it is free by the next beat anyway
+        return self.battles[f].days() > WON and gain >= SWAP * self.loss(r, taken)
 
     def pick(self, q: int, target: int, taken: set, left: dict) -> dict | None:
         """The next division of q that may go to the target."""
-        if left.get(q, 0) <= 1 and self.threatened(q, target):
+        if left.get(q, 0) <= self.must_stay(q, target):
             return None
+        b, tried = self.battles[target], set()
+        gain = b.gain_from(q)
         for r in self.rows_at.get(q) or []:
-            if r["id"] in self.busy or r["id"] in taken or r["from"] == target:
+            if r["id"] in self.busy or r["id"] in taken or r["from"] == target or r["from"] in tried:
                 continue
-            if r["from"] is not None and \
-                    self.spare_of.get(r["from"], 0) <= sum(1 for x in taken if self.attacking.get(x) == r["from"]):
-                continue
-            return r
+            if self.may_leave(r, gain, taken):
+                return r
+            tried.add(r["from"])  # the others in that battle from here are worth as much there
         return None
 
-    def reinforce(self, b: _Battle) -> tuple[float, list[dict], float]:
-        """The divisions to add to this battle now, one at a time where each adds most; the
-        surrender points per day they are worth; the days left with them."""
+    def reinforce(self, b: _Battle, moves: int = 0) -> tuple[float, list[dict], list[tuple[dict, int, int]], float]:
+        """The divisions to add to this battle, one at a time where each adds most: surrender points
+        a day they are worth, those that attack now, at most `moves` called up (row, our province it
+        is needed in, the next one on its way), the days left with those that attack now."""
         chosen: list[dict] = []
         taken: set = set()
         left = dict(self.present)
         at = dict(b.at)
         start = b.strength()
+        gain = cost = 0.0  # cost: what the battles they leave lose
 
-        def take(r: dict) -> None:
-            chosen.append(r)
+        def take(r: dict, x: int) -> None:
+            nonlocal cost
+            if r["from"] is not None and r["from"] in self.battles:
+                cost += self.loss(r, taken)
             taken.add(r["id"])
             left[r["q"]] -= 1
-            b.at[r["q"]] = b.at.get(r["q"], 0) + 1
+            b.at[x] = b.at.get(x, 0) + 1
 
         if b.d <= 0:
-            while b.count() < EMPTY_WANT:
+            while b.count() < b.want:
                 rows = [r for q in b.wet for r in [self.pick(q, b.pid, taken, left)] if r]
                 if not rows:
                     break
-                take(min(rows, key=lambda r: (b.wet[r["q"]], -left.get(r["q"], 0), -r["org"])))
-            b.at = at
+                gain += b.nth(b.count() + 1)
+                chosen.append(min(rows, key=lambda r: (not r["fast"], b.wet[r["q"]], r["from"] is not None,
+                                                       -left.get(r["q"], 0), -r["org"])))
+                take(chosen[-1], chosen[-1]["q"])
             days = 1.0 if start or chosen else 1e9
-            return (b.value * len(chosen) / EMPTY_WANT if not start else 0.0), chosen, days
-        while True:
-            best = None
-            for q, wet in b.wet.items():
-                r = self.pick(q, b.pid, taken, left)
-                if r is None:
-                    continue
-                key = (b.step(q), not wet, left.get(q, 0), r["org"])
-                if best is None or key > best[0]:
-                    best = (key, r)
-            if best is None or best[0][0] < MIN_STEP:
-                break
-            take(best[1])
-        end = b.strength()
+        else:
+            while True:
+                best = None
+                for q, wet in b.wet.items():
+                    r = self.pick(q, b.pid, taken, left)
+                    if r is None or b.step(q) < MIN_STEP:
+                        continue
+                    key = (b.step(q) * r["power"], r["from"] is None, not wet, left.get(q, 0), r["org"])
+                    if best is None or key > best[0]:
+                        best = (key, r)
+                if best is None:
+                    break
+                chosen.append(best[1])
+                take(best[1], best[1]["q"])
+            days = b.days()
+            gain = b.rate(b.strength()) - b.rate(start)
+        walkers, latest, more = self._call_up(b, moves, taken, left, take)
+        if b.d > 0 and days > b.limit:  # too few to begin: they wait for those on their way, or it is left
+            ready = b.days() <= b.limit and walkers
+            gain = b.rate(b.strength()) / (1.0 + latest / 24.0) - b.rate(start) - cost if ready else 0.0
+            chosen, walkers = [], walkers if ready else []
+        else:
+            gain += more - cost
         b.at = at
-        return b.value * PACE * b.pace * (end - start) / b.org, chosen, b.days(end)
+        return gain, chosen, walkers, days
+
+    def _call_up(self, b: _Battle, moves: int, taken: set, left: dict, take) -> tuple[list, float, float]:
+        """Divisions that walk to a province next to b, the soonest there first (see reinforce);
+        the hours the last one needs; what they add."""
+        walkers: list[tuple[dict, int, int]] = []
+        latest = more = 0.0
+        if moves <= 0 or b.value < (CALL_UP_FROM if b.d > 0 else CITY_VALUE):
+            return walkers, latest, more
+        for x in b.wet:
+            b.at[x] = b.at.get(x, 0) + self.coming.get(x, 0)
+
+        def order(c) -> tuple:
+            r, ways = c
+            elsewhere = r["from"] is not None or self.goal.get(r["id"], b.pid) != b.pid
+            return min(h for h, _ in ways.values()) + (12.0 if elsewhere else 0.0), -r["power"], -r["org"]
+
+        for r, ways in sorted(self.callable(b).values(), key=order):
+            if len(walkers) >= moves or (b.d <= 0 and b.count() >= b.want):
+                break
+            if r["q"] in b.wet or r["id"] in self.busy or r["id"] in taken:
+                continue
+            front = any(n in self.held for n in mg.land_neighbours(r["q"]))  # else nobody has to stay
+            if left.get(r["q"], 0) <= max(int(front), self.must_stay(r["q"], b.pid)):
+                continue
+            step, _, _, to = max((1.0 if b.d <= 0 else b.step(x), not b.wet[x], -h, x) for x, (h, _) in ways.items())
+            hours, hop = ways[to]
+            gain = b.gain_from(to) / (1.0 + hours / 24.0)
+            if step < MIN_STEP or gain < MIN_GAIN or not self.may_leave(r, gain, taken):
+                continue
+            take(r, to)
+            walkers.append((r, to, hop))
+            latest = max(latest, hours)
+            more += gain
+        return walkers, latest, more
 
     def city_days(self, pid: int, hops: int) -> float:
         """Days to take a city: with everything near when it is next to us, else the way there and
@@ -393,7 +629,7 @@ class _Field:
         b = self.battles.get(pid)
         if b is None:
             return DAYS_PER_HOP * max(0, hops - 1) + DAYS_CITY
-        return min(self.reinforce(b)[2], b.days())
+        return min(self.reinforce(b)[3], b.days())
 
 
 def outlook(doc: dict, state: dict, world=None, exclude=()) -> list[dict]:
@@ -429,72 +665,48 @@ def focus_orders(doc: dict, state: dict, busy: set, world=None, exclude=()) -> t
     out: list[dict] = []
     # an empty province the plan walks into anyway is left to it unless a city is near
     open_ = {p for p, b in battles.items() if b.d or b.value >= EMPTY_VALUE}
+    moves = 0
+    f.sent = {u: to for u, to in f.sent.items() if int(u) not in busy}
     while len(out) < MAX_ORDERS and open_:
-        plans = {}
-        for p in open_:
-            gain, chosen, days = f.reinforce(battles[p])
-            plans[p] = (gain, chosen) if chosen and (not battles[p].d or days <= battles[p].limit) else (0.0, [])
-        p = max(plans, key=lambda x: plans[x][0])
-        gain, chosen = plans[p]
-        if gain <= 0:
+        plans = {p: f.reinforce(battles[p], min(MAX_MOVES - moves, MAX_ORDERS - len(out)))
+                 for p in open_ if battles[p].d <= 0 or battles[p].days() > WON}
+        p = max(plans, key=lambda x: plans[x][0], default=None)
+        if p is None or plans[p][0] <= 0:
             break
+        gain, chosen, walkers, _ = plans[p]
         open_.discard(p)
-        if gain / len(chosen) < MIN_GAIN:
+        if gain / len(chosen + walkers) < MIN_GAIN:
             continue
         b = battles[p]
-        f.spare_of[p] = 0  # reinforced: nobody is taken from it again this beat
-        for r in chosen[:MAX_ORDERS - len(out)]:
+        f.kept.add(p)  # reinforced: nobody is taken from it again this beat
+        what = "没有守军" if not b.d else f"守军 {b.d} 个师"
+        for r, x, hop in ([(r, None, None) for r in chosen] + walkers)[:MAX_ORDERS - len(out)]:
             busy.add(r["id"])
             present[r["q"]] -= 1
-            b.at[r["q"]] = b.at.get(r["q"], 0) + 1
-            b.added.append(r["id"])
             if r["from"] is not None and r["from"] in battles:
                 battles[r["from"]].at[r["q"]] -= 1
                 f.spare_of[r["from"]] -= 1
-            what = "没有守军" if not b.d else f"守军 {b.d} 个师"
-            out.append({"type": "attack", "unit_id": r["id"], "target": p, "reason": f"规则：集中突破 {p}（{what}）"})
-
-    # the second row moves up where a valuable target has room for more
-    moves = 0
-    for b in sorted((b for b in battles.values() if b.d and b.value >= 1.0), key=lambda b: -b.value / b.org):
-        room = min(MAX_MOVES - moves, MAX_ORDERS - len(out))
-        if room <= 0:
-            break
-        ring = set(b.wet) - f.foreign  # the executor moves divisions only within our own ground
-        if not ring:
-            continue
-        at = dict(b.at)
-        planned: list[tuple[dict, int]] = []
-        behind = {n for x in ring for n in mg.land_neighbours(x)} - ring
-        for r in sorted((r for q in behind for r in f.rows_at.get(q) or [] if r["from"] is None), key=lambda r: -r["org"]):
-            if len(planned) >= room:
-                break
-            if r["id"] in busy or present.get(r["q"], 0) - sum(1 for x, _ in planned if x["q"] == r["q"]) < 2:
+                b.swapped += 1
+            if hop is None:
+                b.at[r["q"]] = b.at.get(r["q"], 0) + 1
+                b.added.append(r["id"])
+                out.append({"type": "attack", "unit_id": r["id"], "target": p, "reason": f"规则：集中突破 {p}（{what}）"})
                 continue
-            step, _, to = max((b.step(x), not b.wet[x], x) for x in ring if r["q"] in mg.land_neighbours(x))
-            if step < MIN_STEP:
-                continue
-            planned.append((r, to))
-            b.at[to] = b.at.get(to, 0) + 1
-        in_time = b.days() <= b.limit
-        b.at = at
-        if not planned or not in_time:
-            continue
-        for r, to in planned:
-            busy.add(r["id"])
-            present[r["q"]] -= 1
-            present[to] = present.get(to, 0) + 1
+            f.coming[x] = f.coming.get(x, 0) + 1  # not "present": it holds nothing before it is there
+            f.sent[str(r["id"])] = [hop, x, p]
             b.moves.append(r["id"])
             moves += 1
-            out.append({"type": "move", "unit_id": r["id"], "target": to, "reason": f"规则：向突破点 {b.pid} 靠拢"})
+            out.append({"type": "move", "unit_id": r["id"], "target": hop, "reason": f"规则：向突破点 {p} 靠拢"})
+    state["sent"] = f.sent
 
     report = []
     for p, b in battles.items():
         if not b.added and not b.moves:
             continue
         report.append({"target": p, "value": round(b.value, 2), "defenders": b.d, "enemy_org": round(b.org),
-                       "added": len(b.added), "moving_up": len(b.moves), "directions": sum(1 for n in b.at.values() if n),
-                       "pace": round(b.pace, 2), "finish": p in f.finish,
+                       "added": len(b.added), "swapped": b.swapped, "moving_up": len(b.moves),
+                       "directions": sum(1 for n in b.at.values() if n > 0),
+                       "pace": round(b.pace, 2), "finish": p in f.finish, "trap": round(b.trap, 1),
                        "days": [round(min(b.days(b.before), 99.0), 1), round(min(b.days(), 99.0), 1)]})
     report.sort(key=lambda r: -r["value"])
     return out, report

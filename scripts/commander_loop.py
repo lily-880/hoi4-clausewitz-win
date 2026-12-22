@@ -25,7 +25,7 @@ import os
 import subprocess
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -144,12 +144,46 @@ def target_state(targets: set[str]) -> dict:
     return out
 
 
+def run_age_hours(clock: dict, state_file: Path | None = None) -> float:
+    """Game hours since the rule commander took this save over (rules_state.json: `start`, and `last`
+    = its latest beat). A date before the latest beat means an earlier save was loaded: a new run."""
+    try:
+        now = datetime.fromisoformat(clock["ui_date"]) + timedelta(hours=int(clock["ui_hour"]))
+        st = json.loads((state_file or ROOT / "calling" / "tables" / "rules_state.json").read_text(encoding="utf-8"))
+        start, last = datetime.fromisoformat(st["start"]), datetime.fromisoformat(st["last"])
+    except (OSError, KeyError, TypeError, ValueError):
+        return 0.0
+    return 0.0 if now < last else max(0.0, (now - start).total_seconds() / 3600)
+
+
+def beat_hours(a, clock: dict, soon: bool = False) -> int:
+    """Game hours of the next beat. The opening is short: the enemy's line is thin, a fast division
+    is in the province behind it after a day, and what it finds there decides where it goes next
+    (rules run 4, 1939-08-15: three fast divisions broke through within 27 hours, were sent against
+    held provinces a day later, and the empty ones behind the breach were filled by then)."""
+    if a.opening_days and run_age_hours(clock) < 24 * a.opening_days:
+        return a.opening_hours
+    return a.event_hours if soon else a.hours
+
+
+def stopped_resisting(targets: set[str], counts: dict, surr: dict, war: dict, clock: dict) -> list[str]:
+    """Targets that gave up. Peace counts only while the game's clock can be read: with the game
+    closed every country reads as not at war (rules run 4 ended with such a false finish)."""
+    alive = bool(clock.get("ui_date")) and clock.get("pause") is not None
+    return [t for t in targets
+            if (t in counts and counts[t] == 0) or (surr.get(t) or 0) >= 100
+            or (alive and t in war and war[t]["at_war"] is False)]
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--decider", default="decide_llm")
     ap.add_argument("--hours", type=int, default=48, help="game hours between decisions in quiet times")
     ap.add_argument("--event-hours", type=int, default=12,
                     help="game hours to the next decision right after a key moment")
+    ap.add_argument("--opening-days", type=float, default=0,
+                    help="days from the start of the run with short beats (rule and hybrid commander)")
+    ap.add_argument("--opening-hours", type=int, default=6, help="game hours between decisions in these days")
     ap.add_argument("--speed-slot", type=int, default=3, help="game speed slot 0..3 (background numpad +/-)")
     ap.add_argument("--save-moments", action="store_true",
                     help="at key moments save in the background (CC_ prefix) and keep going")
@@ -176,13 +210,13 @@ def main(argv=None) -> int:
     score = None
     prev_ext = None
     prev_measured = None
-    next_hours = a.hours
     try:
         import live_trial as lt0
         spd = lt0.set_speed(a.speed_slot)
         if spd["result"] != "OK":
             print(json.dumps({"stop": "SPEED_NOT_SET", **spd}, ensure_ascii=False))
             return 2
+        next_hours = beat_hours(a, lt0.Session(check_sha=False).clock())
         done_before = sum(1 for x in PROGRESS.read_text(encoding="utf-8").splitlines() if x.strip())             if PROGRESS.exists() else 0
         for n in range(done_before + 1, done_before + a.max_ticks + 1):
             t0 = time.time()
@@ -209,11 +243,11 @@ def main(argv=None) -> int:
             moments = key_moments(prev_ext, ext, targets)
             built = any(p.get("ok") and (p.get("order") or {}).get("type") in ("create_army", "create_army_group", "promote")
                         for p in tick.get("plan_orders") or [])
-            # right after a key moment, or after new armies were built (they still need lines), decide sooner
-            next_hours = a.event_hours if (moments or built) else a.hours
             prev_ext = ext or prev_ext
             war = target_state(targets)
             clock = ((tick.get("clock") or {}).get("end")) or {}
+            # right after a key moment, or after new armies were built (they still need lines), decide sooner
+            next_hours = beat_hours(a, clock, soon=bool(moments or built))
             # "game" is the clock when the beat ended, but provinces and surrender progress were read
             # when it began: "measured_at" is their date (without it every run looked a day slower)
             began = ((tick.get("clock") or {}).get("start")) or {}
@@ -235,9 +269,7 @@ def main(argv=None) -> int:
                    "key_moments": moments}
             with PROGRESS.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
-            done = [t for t in targets
-                    if (t in counts and counts[t] == 0) or (t in war and war[t]["at_war"] is False)
-                    or (surr.get(t) or 0) >= 100]
+            done = stopped_resisting(targets, counts, surr, war, clock)
             STATUS.write_text(json.dumps({"last": row, "score": score, "done": done},
                                          ensure_ascii=False, indent=2), encoding="utf-8")
             if done:
