@@ -35,6 +35,8 @@ MIN_GAIN = 4.0                # surrender points of a city that is worth a line 
 LINE = 0.75                   # an open line is worth this share of the city's points: with normal supply
                               # its siege takes a third of the time
 MAX_LINE = 12                 # provinces of the enemy's on a line at most
+GROUND = {"forest": 1.2, "hills": 1.4, "jungle": 1.5, "marsh": 1.5, "urban": 1.8, "mountain": 1.8}
+                              # effort to take a province of this terrain; open ground: 1
 
 
 def near(pid: int, steps: int) -> dict[int, int]:
@@ -63,14 +65,14 @@ def note_captures(state: dict, enemy: set[int], mine, now: datetime | None) -> d
 def line_to(hub: int, enemy: set[int], taken: dict[int, datetime], mine, seen: dict[int, int],
             now: datetime | None, home=None) -> tuple[float, list[int]] | None:
     """The railway from a hub to our own network that is soonest complete: (effort, provinces from the
-    hub outwards). Effort: 1 for each province still to take, more when it is defended; next to nothing
-    for one that only waits for its 10 days. `home(p)`: is this province of ours our own country (None:
+    hub outwards). Effort: 1 for each province still to take, more on bad ground (GROUND) and when it is
+    defended; next to nothing for one that only waits for its 10 days. `home(p)`: is this province of ours our own country (None:
     everything of ours that we did not see captured)."""
     home = home or (lambda p: p not in taken)
 
     def effort(p: int) -> float | None:
         if p in enemy:
-            return 1.0 + 0.25 * seen.get(p, 0)
+            return GROUND.get(mg.terrain(p) or "", 1.0) + 0.25 * seen.get(p, 0)
         if not mine(p):
             return None  # neutral ground, or another enemy's
         left = CONVERSION_DAYS - (now - taken[p]).total_seconds() / 86400 if p in taken and now else 0.0

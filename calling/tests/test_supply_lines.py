@@ -42,6 +42,13 @@ class LinesTest(unittest.TestCase):
         self.assertAlmostEqual(r["value"], sl.LINE * 21.0 / 2, places=1)
         self.assertIsNone(r["opens"])
 
+    def test_open_ground_is_preferred_among_lines_of_equal_length(self):
+        way = lines(LAND, mine=lambda p: p not in LAND)[0]["missing"]
+        self.assertEqual(len(way), 6)
+        rough = lambda ps: sum(sl.GROUND.get(mg.terrain(p) or "", 1.0) for p in ps)
+        for other in ([9508, 548, 3230, 3295, 3324, 389], [9508, 493, 11428, 584, 506, 6464], [402, 9544, 3392, 11247, 11301, 11357]):
+            self.assertLess(rough(way), rough(other))
+
     def test_the_last_missing_province_is_worth_the_whole_line(self):
         enemy = (LAND - set(LINE) - SOUTH) | {11515}
         enemy -= BYPASS  # ... unless there is a way round it
