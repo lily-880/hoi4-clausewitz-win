@@ -1,9 +1,11 @@
 """Was home ground ever taken? For each run (first and last stamp of its captures): the provinces the country owned at the
 start of the campaign that the enemy held at some beat, with the first and last date. Reads captures only.
 What was owned comes from OPENING, a capture of the first day: the owner in the captures of a game loaded in the middle of
-the war is wrong (it gives us the enemy's whole country).
+the war is wrong (it gives us the enemy's whole country). Since rules run 6 the logs hold what the home guard read
+from the game itself (`home`: every lost province, also behind the border): they are used where they exist.
 Usage (cwd = project): home_check.py [<since> <until>] ...  (default: the recorded full runs)"""
 import glob
+import json
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -52,6 +54,20 @@ def check(spans, home):
     files = [f for a, b in spans for f in sorted(glob.glob(str(ROOT / "research/claude_live/tick_*_capture.json")))
              if a <= Path(f).name[5:20] <= b]
     lost, beats, t = {}, 0, None
+    logs = [f for a, b in spans for kind in ("rules", "hybrid")
+            for f in sorted(glob.glob(str(ROOT / f"research/claude_live/{kind}/{kind}_*.json"))) if a <= Path(f).stem[-15:] <= b]
+    for f in logs:
+        log = json.loads(Path(f).read_text(encoding="utf-8"))
+        if "home" not in log:
+            break
+        beats, g = beats + 1, log["game"]
+        t = datetime(g["year"], g["month"], g["day"]) + timedelta(hours=g["hour"])
+        for p in log["home"]["lost"]:
+            lost.setdefault(p, []).append(t)
+    else:
+        if logs:
+            return beats, lost, t
+    lost, beats, t = {}, 0, None
     for t, d in read(files):
         beats += 1
         for e in d["_ext"]["enemy_border"]:
@@ -66,4 +82,4 @@ for name, spans in ({"所给时段": list(zip(args[::2], args[1::2]))} if args e
     beats, lost, end = check(spans, home)
     print(f"== {name}：{beats} 拍，到 {end:%m-%d %Hh}，核对本土省 {len(home)} 个，失守 {len(lost)} 个")
     for p, ts in sorted(lost.items(), key=lambda x: x[1][0]):
-        print(f"   {p}（胜利点 {home[p]}）{ts[0]:%m-%d %Hh} 起，最后一次 {ts[-1]:%m-%d %Hh}，共 {len(ts)} 拍")
+        print(f"   {p}（胜利点 {home.get(p, 0)}）{ts[0]:%m-%d %Hh} 起，最后一次 {ts[-1]:%m-%d %Hh}，共 {len(ts)} 拍")
