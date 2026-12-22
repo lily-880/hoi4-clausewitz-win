@@ -22,6 +22,7 @@ from __future__ import annotations
 from datetime import datetime
 
 import doctrine
+import grab
 import map_geometry as mg
 
 EARLY_STALL_DAYS = 3          # ask when the surrender progress rose less than EARLY_STALL_GAIN
@@ -112,7 +113,10 @@ def detect(doc: dict, pview: dict, world, state: dict, paths: dict) -> list[dict
     holders = _holders(table)
     events: list[dict] = []
     aimed = {t for f in table.values() for t in _lines(f)}
+    attacked = grab.offensive_enemies(doc)  # a front that is only defended has no campaign to slow down
     for enemy in doctrine.attack_targets(doc):
+        if enemy not in attacked:
+            continue
         mine = [f for f in holders if f["enemy"] == enemy]
         main = max(mine, key=lambda f: len(f["unit_ids"]), default=None)
         if not main:
@@ -207,6 +211,9 @@ def detect(doc: dict, pview: dict, world, state: dict, paths: dict) -> list[dict
                 if f.get("execution_type") and f["execution_type"] != m:
                     opts.append({"id": len(opts), "text": f"{f['name']} 的执行模式改为 {m}",
                                  "effect": {"kind": "mode", "formation": doctrine._target_key(f), "mode": m}})
+        air_id = (state.get("air") or {}).get("leader_id")
+        air_now = next((f for f in table.values() if not f["is_group"] and f.get("leader_id") == air_id), None) \
+            if air_id is not None else None
         armies = [f for f in table.values() if not f["is_group"] and f["role"] == "offensive" and f["unit_ids"]]
         armies.sort(key=lambda f: -(_use(pview, f["id"]).get("attacking") or 0))
         for f in armies[:2]:
@@ -214,8 +221,10 @@ def detect(doc: dict, pview: dict, world, state: dict, paths: dict) -> list[dict
                 opts.append({"id": len(opts), "text": f"空军改为支援 {f['name']}（现在 {_use(pview, f['id']).get('attacking', 0)} 个师在进攻）",
                              "effect": {"kind": "air", "leader_id": f.get("leader_id")}})
         if len(opts) > 1:
+            facts = {"空军现在支援": f"{air_now['name']}（{_use(pview, air_now['id']).get('attacking', 0)} 个师在进攻）"
+                     if air_now else "还没有分配"}
             events.append({"id": "review", "kind": "例行检查", "text": "一周没有大事，检查执行模式和空军配置",
-                           "facts": {}, "options": opts, "default": 0})
+                           "facts": facts, "options": opts, "default": 0})
     return events
 
 

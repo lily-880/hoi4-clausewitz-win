@@ -11,8 +11,8 @@ Per beat:
   3. the model answers them all in one call (fixed JSON format, hybrid_prompt.md);
   4. each choice becomes a change of the rule state (force_target, mode_override, air.force,
      an assault, a stronger retake) and the doctrine carries it out with this beat's plan orders;
-  5. per-division orders only for an assault the model chose, to retake home provinces and to
-     walk into empty enemy cities next to us.
+  5. per-division orders for an assault the model chose, to retake home provinces, to walk into
+     empty enemy cities next to us and to concentrate on the weak points (focus.py).
 
 Every beat is logged to research/claude_live/hybrid/hybrid_<time>.json.
 """
@@ -32,6 +32,7 @@ if str(HERE.parent / "scripts") not in sys.path:
     sys.path.insert(0, str(HERE.parent / "scripts"))
 
 import decide_rules  # noqa: E402
+import focus  # noqa: E402
 import grab  # noqa: E402
 import doctrine  # noqa: E402
 import events as ev  # noqa: E402
@@ -206,10 +207,12 @@ def _active(rows: list[dict], now: datetime | None) -> list[dict]:
     return out
 
 
-def unit_orders(doc: dict, state: dict, world, now: datetime | None, lost: list[int]) -> tuple[list[dict], list[dict]]:
+def unit_orders(doc: dict, state: dict, world, now: datetime | None, lost: list[int],
+                pview: dict | None = None) -> tuple[list[dict], list[dict], list[dict]]:
     """Per-division orders of this beat in decide_llm's row format: retake lost home provinces
     (the player's hard rule) first, then the assaults the commander chose, then empty enemy
-    cities next to us (grab.py). Returns (rows, report)."""
+    cities next to us (grab.py), then concentrated attacks at the weak points (focus.py).
+    Returns (rows, report of the assaults, report of the concentrated attacks)."""
     import decide_llm as dl
     busy: set = set()
     rows: list[dict] = []
@@ -234,7 +237,9 @@ def unit_orders(doc: dict, state: dict, world, now: datetime | None, lost: list[
         rows += more
         report += rep
     rows += grab.grab_orders(doc, state, busy, world)  # empty enemy cities next to us
-    return rows, report
+    more, focus_report = focus.focus_orders(doc, state, busy, world,
+                                            exclude=doctrine.defensive_units(doc, pview or {}, state))
+    return rows + more, report, focus_report
 
 
 def to_contract(rows: list[dict], doc: dict) -> tuple[list[dict], list[dict]]:
@@ -282,8 +287,9 @@ def decide_core(doc: dict, pview: dict, world, paths: dict, state: dict, ask=ask
         rec["questions"] = questions
         rec["choices"] = choices
     res = doctrine.decide(doc, pview, world, paths, state=state)
-    rows, assault_report = unit_orders(doc, res["state"], world, now, lost or [])
-    rec.update(plan_orders=res["plan_orders"], notes=res["notes"], unit_rows=rows, assault_report=assault_report)
+    rows, assault_report, focus_report = unit_orders(doc, res["state"], world, now, lost or [], pview)
+    rec.update(plan_orders=res["plan_orders"], notes=res["notes"], unit_rows=rows, assault_report=assault_report,
+               focus=focus_report)
     return rec
 
 
@@ -330,7 +336,7 @@ def decide(input_doc: dict) -> dict:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     log = {"at": datetime.now().isoformat(timespec="seconds"), "game": meta.get("game_time"), "reset_tables": reset,
            "fronts": decide_rules.fronts_summary(pview),
-           "lost_home": lost, "unit_orders": orders, "dropped": dropped,
+           "lost_home": lost, "unit_orders": orders, "dropped": dropped, "front_seen": input_doc.get("_front_seen"),
            "state": {k: v for k, v in state.items() if k != "events"}, **rec}
     (LOG_DIR / f"hybrid_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json").write_text(
         json.dumps(log, ensure_ascii=False, indent=1, default=str), encoding="utf-8")

@@ -307,6 +307,9 @@ def _executor(kind):
     raise ValueError(kind)
 
 
+POST_SEEN_S = 1.5  # how long an order may take to show in the division after the Post
+
+
 def run_order(kind: str, unit: int, dest: int | None, live: bool, check_sha: bool = True) -> dict:
     """One order with all pre/post checks. Returns the report (report["ok"])."""
     from config import allow_post
@@ -377,9 +380,8 @@ def run_order(kind: str, unit: int, dest: int | None, live: bool, check_sha: boo
         record(result="DRY_RUN_VALID", accepted=None, game_clock=clk)
         return report
 
-    s2 = Session(check_sha=False)  # recheck pause right before the Post
-    clk2 = s2.clock()
-    if s2.pid != s.pid or clk2["pause"] != 1 or not 0 <= clk2["speed_slot"] <= MAX_SPEED_SLOT:
+    clk2 = s.clock()  # recheck pause right before the Post (a fresh read of the same process)
+    if not process_health(s.pid)["alive"] or clk2["pause"] != 1 or not 0 <= clk2["speed_slot"] <= MAX_SPEED_SLOT:
         return stop("CLOCK_CHANGED_BEFORE_POST", clock=clk2)
     try:
         _open_gate()
@@ -392,20 +394,25 @@ def run_order(kind: str, unit: int, dest: int | None, live: bool, check_sha: boo
         report["refused_before_post"] = posted
         return stop("ISVALID_FALSE" if posted.get("result") == "ISVALID_FALSE" else posted["result"])
     report["post"] = posted
-    time.sleep(1.0)
-    health = process_health(s.pid)
-    report["health_after"] = health
-    if not health["alive"]:
-        return stop("PROCESS_DIED_AFTER_POST", post=posted)
-    s3 = Session(check_sha=False)
-    after = s3.unit(args.unit) or {}
+    # the game takes the command on one of its next frames: look until it shows, at most POST_SEEN_S
+    deadline = time.time() + POST_SEEN_S
+    while True:
+        time.sleep(0.1)
+        health = process_health(s.pid)
+        report["health_after"] = health
+        if not health["alive"]:
+            return stop("PROCESS_DIED_AFTER_POST", post=posted)
+        s3 = Session(check_sha=False)
+        after = s3.unit(args.unit) or {}
+        if kind == "cancel":
+            effect_ok = after.get("path") == []
+        else:
+            effect_ok = args.dest in (after.get("path") or [])
+        if effect_ok or time.time() > deadline:
+            break
     report["unit_after"] = after
     report["clock_after"] = s3.clock()
     report["gate_closed"] = not allow_post() and not MARKER.exists()
-    if kind == "cancel":
-        effect_ok = after.get("path") == []
-    else:
-        effect_ok = args.dest in (after.get("path") or [])
     report["post_effect_visible"] = effect_ok
     report["ok"] = (posted.get("post_wait") == 0 and effect_ok
                     and report["clock_after"]["pause"] == 1)

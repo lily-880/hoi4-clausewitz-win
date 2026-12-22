@@ -149,7 +149,10 @@ def defense_need(sec: dict, min_per_province: int | None = None) -> int:
 def assign_to_sections(doc: dict, unit_ids: list[int], secs: list[dict]) -> dict[str, list[int]]:
     """Every division to the border section it stands closest to, on its own land region when
     that region has a section (an exclave keeps its own troops); defended sections get exactly
-    their need: the weakest nearby divisions stay, the strongest surplus goes to the attack."""
+    their need: the divisions standing on the border or nearest to it stay, armour and the ones
+    further back go to the attack. (Until 2026-12-22 the weakest stayed: at the 1939 start that
+    sent 17 divisions standing on the French border to Poland and brought 17 others from the
+    interior to replace them; the player kept those on the border.)"""
     units = own_divisions(doc)
     out: dict[str, list[int]] = {s["key"]: [] for s in secs}
     if not secs:
@@ -172,7 +175,9 @@ def assign_to_sections(doc: dict, unit_ids: list[int], secs: list[dict]) -> dict
         if s["role"] != "home_defense":
             continue
         need = defense_need(s)
-        mine = sorted(out[s["key"]], key=lambda i: unit_value(units.get(i) or {}))
+        mine = sorted(out[s["key"]], key=lambda i: (is_armor(units.get(i) or {}),
+                                                    round(distance_to(s, (units.get(i) or {}).get("province_id")) / 5.0),
+                                                    unit_value(units.get(i) or {})))
         if len(mine) > need and main_off is not None:
             keep, spare = mine[:need], mine[need:]
             out[s["key"]] = keep

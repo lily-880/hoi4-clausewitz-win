@@ -136,6 +136,16 @@ def formation_table(doc: dict, pview: dict, state: dict) -> dict[int, dict]:
     return out
 
 
+def defensive_units(doc: dict, pview: dict, state: dict) -> set[int]:
+    """Divisions of the armies that hold a defended border (never sent into an attack). On the beat
+    that builds the first armies the order of battle does not show them yet: the opening left the
+    list in the state."""
+    table = formation_table(doc, pview, state)
+    if not table:
+        return set(state.get("defense_units") or [])
+    return {u for f in table.values() if f["role"] != "offensive" for u in f["unit_ids"]}
+
+
 def _army_units(doc: dict, army_id: int) -> list[int]:
     return [u["unit_id"] for u in (doc.get("world") or {}).get("own_units", [])
             if (u.get("formation") or {}).get("army_id") == army_id]
@@ -195,6 +205,7 @@ def opening(doc: dict, pview: dict, world, state: dict, notes: list) -> list[dic
         for c in chunks:
             armies.append({"ref": f"A{len(armies) + 1}", "units": c, "section": s["key"], "role": role,
                            "enemy": s["enemy"], "region": s["region"]})
+    state["defense_units"] = sorted(u for a in armies if a["role"] != "offensive" for u in a["units"])
     # army groups: per enemy; the attack's main section first, exclaves join while there is room
     groups = []
     for enemy in dict.fromkeys(a["enemy"] for a in armies):
@@ -502,6 +513,14 @@ def campaign_progress(state: dict, enemy: str, now: datetime | None) -> dict:
     return {"stalled": gain < CAMPAIGN_STALL_GAIN, "gain": gain, "days": CAMPAIGN_STALL_DAYS, "now": h[-1][1]}
 
 
+def _spare_line(lines: list[dict], cur: dict) -> dict:
+    """The arrow to give up when there are too many: the one without progress for longest, never
+    the main thrust while another is there (hybrid run 1, 1939-09-07: an arrow at a 3-point city
+    was added and the deep one deleted for it)."""
+    side = [l for l in lines if l["path"][-1] != cur.get("target")] or lines
+    return min(side, key=lambda l: l.get("no_progress_since") or "9999")
+
+
 def _offensive_upkeep(doc, f, world, state, paths, notes, now, ratio: dict, camp: dict, aimed: set) -> list[dict]:
     """Keep each arrow until its target is ours: no redraw while the campaign moves (a redraw
     costs the plan's preparation and turns a deep thrust into a frontal one). A formation without
@@ -530,9 +549,9 @@ def _offensive_upkeep(doc, f, world, state, paths, notes, now, ratio: dict, camp
     add = (state.get("force_add") or {}).pop(key, None)  # the commander's choice (hybrid)
     if add is not None and world.controller_tag(add) == f["enemy"] and add not in {l["path"][-1] for l in lines}:
         if len(lines) >= MAX_LINES:
-            worst = min(lines, key=lambda l: l.get("no_progress_since") or "9999")
+            worst = _spare_line(lines, cur)
             orders.append({"type": "delete_offensive_line", "army_id": f["id"], "plan_id": worst["plan_id"],
-                           "reason": f"总司令：箭头已有 {MAX_LINES} 支，删掉停滞最久的一支"})
+                           "reason": f"总司令：箭头已有 {MAX_LINES} 支，删掉主攻以外停滞最久的一支"})
             lines = [l for l in lines if l is not worst]
         orders.append({"type": "offensive_line", "army_id": f["id"], "path": [add],
                        "reason": f"总司令：加一支箭头打 {add}"})
@@ -576,9 +595,9 @@ def _offensive_upkeep(doc, f, world, state, paths, notes, now, ratio: dict, camp
         if cands:
             c = cands[0]
             if len(keep) >= MAX_LINES:
-                worst = min(keep, key=lambda l: l.get("no_progress_since") or "9999")
+                worst = _spare_line(keep, cur)
                 orders.append({"type": "delete_offensive_line", "army_id": f["id"], "plan_id": worst["plan_id"],
-                               "reason": f"规则：箭头已有 {MAX_LINES} 支，删掉停滞最久的一支"})
+                               "reason": f"规则：箭头已有 {MAX_LINES} 支，删掉主攻以外停滞最久的一支"})
             orders.append({"type": "offensive_line", "army_id": f["id"], "path": [c["province_id"]],
                            "reason": f"规则：对 {f['enemy']} 的攻势 {camp['days']} 天投降进度只涨了 {camp['gain']} 点，"
                                      f"加一支箭头打剩下最划算的胜利点 {c['province_id']}"

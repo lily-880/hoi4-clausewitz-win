@@ -24,6 +24,7 @@ if str(HERE.parent / "scripts") not in sys.path:
 
 import commander_view as cv  # noqa: E402
 import doctrine  # noqa: E402
+import focus  # noqa: E402
 import generalissimo_output as contract  # noqa: E402
 import grab  # noqa: E402
 import plan_orders as po  # noqa: E402
@@ -126,12 +127,15 @@ def decide(input_doc: dict, hook=None, log_dir: Path = LOG_DIR, tag: str = "è§„å
     raw, hook_rec = hook(input_doc, pview, world, paths, state, busy) if hook else ([], None)
     res = doctrine.decide(input_doc, pview, world, paths, state=state)
     state.pop("new_run", None)
-    # per-division orders: the commander's assaults, retaking home provinces the enemy holds, and
-    # walking into empty enemy cities next to us
+    # per-division orders: the commander's assaults, retaking home provinces the enemy holds,
+    # walking into empty enemy cities next to us, and concentrated attacks at the weak points
     import decide_llm as dl
     lost = dl.home_lost(input_doc)
     raw = list(raw) + (retake_orders(input_doc, lost[:4], busy) if lost else [])
     raw += grab.grab_orders(input_doc, res["state"], busy, world)
+    more, focus_report = focus.focus_orders(input_doc, res["state"], busy, world,
+                                            exclude=doctrine.defensive_units(input_doc, pview, res["state"]))
+    raw += more
     doctrine.save_state(res["state"])
     input_doc["_plan_orders"] = {"orders": res["plan_orders"], "view": pview}
     seq = 0
@@ -166,6 +170,7 @@ def decide(input_doc: dict, hook=None, log_dir: Path = LOG_DIR, tag: str = "è§„å
            "fronts": fronts_summary(pview), "commander": hook_rec,
            "reset_tables": reset, "plan_orders": res["plan_orders"], "notes": res["notes"],
            "unit_orders": out["orders"], "dropped": dropped, "lost_home": lost,
+           "focus": focus_report, "front_seen": input_doc.get("_front_seen"),
            "state": {k: v for k, v in res["state"].items() if k != "events"},
            "recent_events": res["state"].get("events", [])[-6:]}
     (log_dir / f"rules_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json").write_text(

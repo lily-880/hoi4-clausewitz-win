@@ -102,7 +102,8 @@ class Hybrid(unittest.TestCase):
         doctrine.STATE_FILE.unlink(missing_ok=True)
         rules = doctrine.decide(doc, pview, FakeWorld(doc), {}, state=slow_state(doc))
         self.assertEqual(rec["plan_orders"], rules["plan_orders"])
-        self.assertEqual(rec["unit_rows"], [])
+        self.assertEqual(rec["assault_report"], [])  # no assault: only the model orders one
+        self.assertTrue(all(r["reason"].startswith("规则：") for r in rec["unit_rows"]))
 
     def test_bad_option_falls_back(self):
         _, _, rec = self.run_beat("mid_0911", lambda qs: {"choices": [{"event_id": qs[0]["id"], "option": 99}]})

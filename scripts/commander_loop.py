@@ -175,6 +175,7 @@ def main(argv=None) -> int:
                            cwd=str(ROOT), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     score = None
     prev_ext = None
+    prev_measured = None
     next_hours = a.hours
     try:
         import live_trial as lt0
@@ -213,9 +214,14 @@ def main(argv=None) -> int:
             prev_ext = ext or prev_ext
             war = target_state(targets)
             clock = ((tick.get("clock") or {}).get("end")) or {}
+            # "game" is the clock when the beat ended, but provinces and surrender progress were read
+            # when it began: "measured_at" is their date (without it every run looked a day slower)
+            began = ((tick.get("clock") or {}).get("start")) or {}
+            measured = f"{began.get('ui_date')} {began.get('ui_hour')}h" if began.get("ui_date") else None
             executed = tick.get("executed") or []
             row = {"tick": n, "at": datetime.now().isoformat(timespec="seconds"),
-                   "game": f"{clock.get('ui_date')} {clock.get('ui_hour')}h", "pause": clock.get("pause"),
+                   "game": f"{clock.get('ui_date')} {clock.get('ui_hour')}h", "measured_at": measured,
+                   "pause": clock.get("pause"),
                    "target_provinces": counts, "target_surrender_pct": surr, "target_war": war,
                    "orders_ok": sum(1 for e in executed if e.get("ok")),
                    "orders_refused": sum(1 for e in executed if not e.get("ok")),
@@ -235,13 +241,15 @@ def main(argv=None) -> int:
             STATUS.write_text(json.dumps({"last": row, "score": score, "done": done},
                                          ensure_ascii=False, indent=2), encoding="utf-8")
             if done:
-                score = row["game"]
-                STATUS.write_text(json.dumps({"last": row, "score": score, "done": done,
-                                              "note": "target stopped resisting: no provinces or not at war"},
+                score = measured or row["game"]
+                STATUS.write_text(json.dumps({"last": row, "score": score, "score_after": prev_measured, "done": done,
+                                              "note": "target stopped resisting (no provinces or not at war) "
+                                                      "between score_after and score"},
                                              ensure_ascii=False, indent=2), encoding="utf-8")
                 if a.save_moments and clock.get("pause") == 1:
                     save_moment(row["game"], [{"kind": "目标停止抵抗"}])
                 break
+            prev_measured = measured or prev_measured
             if moments and clock.get("pause") == 1 and a.save_moments:
                 row["saved_as"] = save_moment(row["game"], moments)
                 with KEY_MOMENTS.open("a", encoding="utf-8") as f:
