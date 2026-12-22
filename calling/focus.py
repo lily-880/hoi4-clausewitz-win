@@ -221,11 +221,13 @@ def focus_orders(doc: dict, state: dict, busy: set, world=None, exclude=()) -> t
         if route and route[-1] in held and uid not in attacking:
             heading.setdefault(route[-1], set()).add(uid)
 
+    neutral = {tag: doctrine.no_attack_from(doc, world, tag) for tag in enemies}
+    foreign = {b["province_id"] for b in (doc.get("_ext") or {}).get("own_border") or [] if b.get("friendly_controller")}
     battles: dict[int, _Battle] = {}
     for p, tag in held.items():
         if tag not in enemies or not (known or p in att):
             continue
-        ring = [q for q in mg.land_neighbours(p) if q in present]
+        ring = [q for q in mg.land_neighbours(p) if q in present and q not in neutral[tag]]
         if not ring:
             continue
         d = seen.get(p, 0)
@@ -355,7 +357,9 @@ def focus_orders(doc: dict, state: dict, busy: set, world=None, exclude=()) -> t
         room = min(MAX_MOVES - moves, MAX_ORDERS - len(out))
         if room <= 0:
             break
-        ring = set(b.wet)
+        ring = set(b.wet) - foreign  # the executor moves divisions only within our own ground
+        if not ring:
+            continue
         at = dict(b.at)
         planned: list[tuple[dict, int]] = []
         behind = {n for x in ring for n in mg.land_neighbours(x)} - ring

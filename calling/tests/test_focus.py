@@ -179,6 +179,24 @@ class FocusTest(unittest.TestCase):
         self.assertTrue(moves)
         self.assertTrue(all(r["target"] in ring(target) for r in moves))
 
+    def test_ground_of_a_country_at_peace_with_the_enemy_is_no_base(self):
+        q = next(q for q in ring(TARGET) if dry(q, TARGET))
+        doc = stand(fresh(), {q: 14})
+        row = next(b for b in doc["_ext"]["own_border"] if b["province_id"] == q)
+        row["friendly_controller"] = "XXX"
+
+        class Live(FakeLive):
+            war = False
+
+            def at_war(self, a, b):
+                return self.war
+        live = Live(self.only(TARGET))
+        rows, _ = focus.focus_orders(copy.deepcopy(doc), {}, set(), live)
+        self.assertEqual([r for r in rows if r["target"] == TARGET], [])
+        live.war = True  # it joins the war: its ground is as good as ours
+        rows, _ = focus.focus_orders(copy.deepcopy(doc), {}, set(), live)
+        self.assertTrue([r for r in rows if r["target"] == TARGET])
+
     def test_empty_provinces_get_two_divisions_only_near_a_city(self):
         far = min(BORDER, key=worth)
         q = ring(far)[0]

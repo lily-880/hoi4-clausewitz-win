@@ -75,6 +75,23 @@ class LiveWorld:
     def controller_tag(self, pid: int):
         return self.tag(self.controller_index(pid))
 
+    def at_war(self, a: str, b: str) -> bool | None:
+        """Are these two countries at war? The fields Session.at_war_with reads for the player, for
+        any pair: country +0xF88 diplomacy, its table +8 by country index, relation +0x2E8 the
+        war, war +0x49 = 0. None when it cannot be read."""
+        ia, ib = self.index(a), self.index(b)
+        if ia is None or ib is None:
+            return None
+        try:
+            table = self.q(self.q(self.s.countries()[ia] + 0xF88) + 8)
+            rel = self.q(table + 8 * ib)
+            if not _ptr(rel):
+                return False
+            war = self.q(rel + 0x2E8)
+            return bool(_ptr(war) and self.p.read(war + 0x49, 1)[0] == 0)
+        except Exception:
+            return None
+
     def division_count(self, tag: str):
         idx = self.index(tag)
         if idx is None:

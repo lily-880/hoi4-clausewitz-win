@@ -106,7 +106,10 @@ def grab_orders(doc: dict, state: dict, busy: set, world=None) -> list[dict]:
             elif waited > GIVE_UP_H:
                 continue
         pick = None
+        neutral = doctrine.no_attack_from(doc, world, held[p])
         for q in mg.land_neighbours(p):
+            if q in neutral:
+                continue
             here = by_prov.get(q) or []
             filler = None
             if len(here) < 2 and q in home and any(

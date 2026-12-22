@@ -146,6 +146,17 @@ def defensive_units(doc: dict, pview: dict, state: dict) -> set[int]:
     return {u for f in table.values() if f["role"] != "offensive" for u in f["unit_ids"]}
 
 
+def no_attack_from(doc: dict, world, enemy: str) -> set[int]:
+    """Provinces next to the enemy where our divisions may stand but cannot attack it from: ground
+    of a country that is not at war with it (military access, a subject that stayed out). The game
+    sends a division ordered to attack from there round through our own ground (rules run 4, first
+    beat: 9 of 27 attack orders made detours of up to five provinces). Offline such a country
+    counts as not at war."""
+    return {b["province_id"] for b in (doc.get("_ext") or {}).get("own_border") or []
+            if b.get("friendly_controller")
+            and not (hasattr(world, "at_war") and world.at_war(b["friendly_controller"], enemy))}
+
+
 def _army_units(doc: dict, army_id: int) -> list[int]:
     return [u["unit_id"] for u in (doc.get("world") or {}).get("own_units", [])
             if (u.get("formation") or {}).get("army_id") == army_id]
