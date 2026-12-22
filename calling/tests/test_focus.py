@@ -138,6 +138,17 @@ class FocusTest(unittest.TestCase):
             rows, _ = self.run_focus(doc, self.only(TARGET, n=0))
             self.assertEqual(len(rows), n)
 
+    def test_defenders_attack_others_but_not_those_who_attack_them(self):
+        q = next(q for q in ring(TARGET) if dry(q, TARGET))
+        doc = stand(fresh(), {q: 8})
+        ids = [u["unit_id"] for u in doc["world"]["own_units"]]
+        doc["world"]["combats"] = [{"province_id": q, "attacker_unit_ids": [90001], "defender_unit_ids": ids}]
+        other = next(p for p in BORDER if p != TARGET)
+        for origin, n in ((other, True), (TARGET, False)):
+            doc["world"]["visible_units"] = [{"unit_id": 90001, "province_id": origin, "organization": 40.0, "owner": {"tag": "POL"}}]
+            rows, _ = self.run_focus(copy.deepcopy(doc), self.only(TARGET))
+            self.assertEqual(any(r["target"] == TARGET for r in rows), n)
+
     def test_a_guard_attacks_from_its_post_but_does_not_leave_it(self):
         q = next(q for q in ring(TARGET) if dry(q, TARGET))
         doc = stand(fresh(), {q: 4})

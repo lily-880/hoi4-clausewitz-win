@@ -20,7 +20,10 @@ class Proc:
         self.base = self.be.image_base
         self.image_size = getattr(self.be, "image_size", 0)
         self.image_path = getattr(self.be, "image_path", "")
-        self.maps = self.be.regions()
+
+    @property
+    def maps(self):
+        return self.be.regions()  # listed when first asked for
 
     def va(self, file_rva: int) -> int:
         """RVA / ELF file vaddr-style offset -> runtime address (image_base + rva)."""

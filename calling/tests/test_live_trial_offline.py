@@ -80,6 +80,15 @@ class Expand(unittest.TestCase):
         self.assertTrue(lt._must_stop({**no_route, "clock_after": {"pause": 0}}, 1))
         self.assertTrue(lt._must_stop({**no_route, "stop": "PROCESS_DIED_AFTER_POST"}, 1))
 
+    def test_an_order_shows_in_the_route_or_in_the_place(self):
+        on_its_way, there, idle = {"path": [5, 7], "province_id": 3}, {"path": [], "province_id": 7}, {"path": [], "province_id": 3}
+        self.assertTrue(lt.shows("move", 7, on_its_way))
+        self.assertTrue(lt.shows("attack", 7, there))  # it arrived at once
+        self.assertFalse(lt.shows("move", 7, idle))
+        self.assertFalse(lt.shows("move", 7, {}))
+        self.assertTrue(lt.shows("cancel", None, idle))
+        self.assertFalse(lt.shows("cancel", None, on_its_way))
+
     def test_gate_closed_at_import(self):
         import os
         self.assertNotIn("CLAUSEWITZ_ALLOW_POST", os.environ)

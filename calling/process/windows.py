@@ -180,7 +180,15 @@ class Backend:
             err = ctypes.get_last_error()
             raise OSError(err, "OpenProcess failed (error %s)" % err)
         self.image_base, self.image_size, self.image_path = self._module_info(exe_name)
-        self.maps = self._enumerate_regions()
+        self._maps = None
+
+    @property
+    def maps(self) -> List[dict]:
+        """The process's memory regions, listed when first asked for: that takes 0.2 s, and only
+        searches need it (until 2026-12-22 every order to a division paid for it six times)."""
+        if self._maps is None:
+            self._maps = self._enumerate_regions()
+        return self._maps
 
     def close(self):
         if getattr(self, "_handle", None):

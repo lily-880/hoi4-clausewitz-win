@@ -89,6 +89,9 @@ def process_health(pid: int) -> dict:
 
 
 # --------------------------------------------------------------------- session
+_PE: dict = {}  # the game file, read once
+
+
 class Session:
     """Read-only bound session. Re-create after any Post or clock change."""
 
@@ -109,7 +112,9 @@ class Session:
                     h.update(block)
             self.sha = h.hexdigest().upper()
         self.sha_ok = self.sha is None or self.sha == PROFILE["exe_sha256"].upper()
-        self.pe = PE(self.p.image_path)
+        if self.p.image_path not in _PE:
+            _PE[self.p.image_path] = PE(self.p.image_path)
+        self.pe = _PE[self.p.image_path]
         sess = detect_session(self.p, self.pe)
         self.in_game = bool(sess.get("in_game"))
         self.gs = int(sess["signals"]["gs_ptr"], 16) if self.in_game else 0
@@ -319,6 +324,15 @@ def _must_stop(rep: dict, unconfirmed: int) -> bool:
     return bool(rep.get("stop")) or (rep.get("clock_after") or {}).get("pause") != 1 or unconfirmed >= MAX_UNCONFIRMED
 
 
+def shows(kind: str, dest: int | None, after: dict) -> bool:
+    """Does the division show the order's effect? On its way there, or there already: one that was on the last
+    hour of the same march arrives at once and has no route (2026-12-22, 1939-08-15 4h, twice)."""
+    path = after.get("path")
+    if kind == "cancel":
+        return path == []
+    return dest in (path or []) or (path == [] and after.get("province_id") == dest)
+
+
 def way_fault(s, start: int, way: list[int], attack: bool) -> str | None:
     """Why a division cannot walk this way, or None: every province must lie next to the one before, and all
     but the last one of an attack must be our own ground (the game's own route takes no notice of enemies)."""
@@ -425,17 +439,14 @@ def run_order(kind: str, unit: int, dest: int | None, live: bool, check_sha: boo
     # the game takes the command on one of its next frames: look until it shows, at most POST_SEEN_S
     deadline = time.time() + POST_SEEN_S
     while True:
-        time.sleep(0.1)
+        time.sleep(0.03)
         health = process_health(s.pid)
         report["health_after"] = health
         if not health["alive"]:
             return stop("PROCESS_DIED_AFTER_POST", post=posted)
         s3 = Session(check_sha=False)
         after = s3.unit(args.unit) or {}
-        if kind == "cancel":
-            effect_ok = after.get("path") == []
-        else:
-            effect_ok = args.dest in (after.get("path") or [])
+        effect_ok = shows(kind, args.dest, after)
         if effect_ok or time.time() > deadline:
             break
     report["unit_after"] = after
@@ -449,7 +460,7 @@ def run_order(kind: str, unit: int, dest: int | None, live: bool, check_sha: boo
                    # cancel is complete once the path is empty while paused;
                    # movement orders are accepted only after arrival is observed
                    accepted=True if (kind == "cancel" and effect_ok) else None,
-                   path_after=after.get("path"),
+                   path_after=after.get("path"), province_after=after.get("province_id"),
                    strategic_flag=after.get("strategic_redeployment"),
                    game_clock=report["clock_after"])
     report["ledger_seq"] = entry["seq"]

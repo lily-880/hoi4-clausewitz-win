@@ -333,6 +333,7 @@ class _Field:
         dfn: dict[int, set] = {}
         pinned: set = set()
         self.hold: dict[int, int] = {}        # our province under attack -> divisions its defence keeps
+        self.raided: dict[int, set] = {}      # ... -> the enemy provinces it is attacked from
         for c in w.get("combats") or []:
             p = c.get("province_id")
             if p in held:
@@ -342,6 +343,7 @@ class _Field:
                 ours = [u for u in c.get("defender_unit_ids") or [] if u in units]
                 if ours:
                     pinned.update(ours)
+                    self.raided.setdefault(p, set()).update(foes[u].get("province_id") for u in c.get("attacker_unit_ids") or [] if u in foes)
                     self.hold[p] = self.hold.get(p, 0) + math.ceil(HOLD * len(c.get("attacker_unit_ids") or []))
         self.hold = {p: max(HOLD_MIN, n) for p, n in self.hold.items()}
         self.attacking = {u: p for p, us in att.items() for u in us}
@@ -632,6 +634,8 @@ class _Field:
                 continue
             if (r["tired"] and b.d > 0) or (r["guard"] and b.d <= 0):
                 continue
+            if r["pinned"] and target in self.raided.get(q, ()):
+                continue  # the game lets no defender attack those who attack him (5 of 5 orders refused, others 38 of 38 taken)
             if self.may_leave(r, gain, taken):
                 return r
             tried.add(r["from"])  # the others in that battle from here are worth as much there
@@ -712,6 +716,8 @@ class _Field:
                 break
             if r["q"] in b.wet or r["id"] in self.busy or r["id"] in taken or r["guard"]:
                 continue
+            if r["pinned"]:
+                continue  # nor march away over our own ground (5 of 7 refused, 2026-12-22)
             front = any(n in self.held for n in mg.land_neighbours(r["q"]))  # else nobody has to stay
             if left.get(r["q"], 0) <= max(int(front), self.must_stay(r["q"], b.pid)):
                 continue
