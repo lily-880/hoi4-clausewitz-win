@@ -744,11 +744,14 @@ def _traits(doc: dict, pview: dict, table: dict, state: dict | None = None) -> l
         if o.get("type") == "learn_trait" and not r.get("ok") and now:
             refused[f"{o.get('leader_id')}:{o.get('trait')}"] = now.isoformat()
     by_leader = {f["leader_id"]: f for f in table.values() if f.get("leader_id") is not None}
+    fighting = {u for c in (doc.get("world") or {}).get("combats") or []
+                for u in (c.get("attacker_unit_ids") or []) + (c.get("defender_unit_ids") or [])}
     for c in pview.get("commanders", []) or []:
         if not isinstance(c, dict) or not c.get("learnable_traits"):
             continue
         f = by_leader.get(c.get("leader_id"))
-        if not f or f["role"] == "guard":  # command power is for the armies that fight
+        # command power is for the armies that attack, and for those defending a border once they have to
+        if not f or f["role"] == "guard" or (f["role"] != "offensive" and not fighting & set(f["unit_ids"])):
             continue
         rank = "field_marshal" if f["is_group"] else "general"
         pri = staff.trait_priority(rank, f["role"], staff.armor_share(doc, f["unit_ids"]))

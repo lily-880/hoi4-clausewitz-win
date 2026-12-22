@@ -35,6 +35,21 @@ class TraitsTest(unittest.TestCase):
         self.assertEqual(self.pick(state, 3, self.second), [])
         self.assertEqual(self.pick(state, 2 + doctrine.TRAIT_RETRY_H // 24), [self.first])
 
+    def test_command_power_is_not_spent_on_what_does_nothing(self):
+        for trait in ("fortress_buster", "combined_arms_expert", "fast_planner", "thorough_planner"):
+            for rank in ("field_marshal", "general"):
+                for armor in (0.0, 0.5):
+                    self.assertNotIn(trait, staff.trait_priority(rank, "offensive", armor))
+
+    def test_those_who_defend_learn_only_once_they_fight(self):
+        self.table[7].update(role="defensive", unit_ids=[5, 6])
+        first = staff.trait_priority("field_marshal", "defensive", 0.0)[0]
+        self.pview["commanders"][0]["learnable_traits"] = [first]
+        doc = self.doc(1)
+        self.assertEqual(doctrine._traits(doc, self.pview, self.table, {}), [])
+        doc["world"]["combats"] = [{"province_id": 1, "attacker_unit_ids": [900], "defender_unit_ids": [6]}]
+        self.assertEqual([o["trait"] for o in doctrine._traits(doc, self.pview, self.table, {})], [first])
+
 
 class SupplyTrucksTest(unittest.TestCase):
     """Armies 1 and 2 attack under group 7, army 3 holds a border under group 8."""

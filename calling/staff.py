@@ -349,15 +349,17 @@ def air_split(wings: list[dict]) -> dict[str, list[int]]:
 
 
 # ------------------------------------------------------------------ traits (fixed priority)
-TRAITS_MARSHAL_ATTACK = ["offensive_doctrine", "aggressive_assaulter", "inspirational_leader",
-                         "fast_planner", "logistics_wizard", "organisational_leader", "expert_delegator",
-                         "thorough_planner"]
+# Each costs 15 command power (0.4 a day come in), so only traits that do something for the role
+# (common/unit_leader/00_traits.txt). Left out for the attack: planning (our plans are executed at once),
+# fortress_buster (forts only), combined_arms_expert (defence of motorised battalions).
+# Attack: organisation kept on the march, supply, breakthrough, recovery, reserves joining the battle.
+TRAITS_MARSHAL_ATTACK = ["offensive_doctrine", "logistics_wizard", "aggressive_assaulter", "inspirational_leader",
+                         "organisational_leader"]
 TRAITS_MARSHAL_DEFENSE = ["defensive_doctrine", "unyielding_defender", "inspirational_leader",
                           "logistics_wizard", "organisational_leader", "thorough_planner", "expert_delegator"]
-TRAITS_GENERAL_ARMOR = ["panzer_expert", "combined_arms_expert", "fortress_buster", "adaptable",
-                        "scavenger", "skirmisher"]
-TRAITS_GENERAL_INFANTRY = ["infantry_expert", "fortress_buster", "combined_arms_expert", "adaptable",
-                           "skirmisher", "scavenger"]
+# expert_improviser: a tenth faster on every terrain; infantry_expert: a tenth more infantry attack
+TRAITS_GENERAL_ARMOR = ["expert_improviser", "infantry_expert", "panzer_expert"]
+TRAITS_GENERAL_INFANTRY = ["infantry_expert", "expert_improviser"]
 TRAITS_GENERAL_DEFENSE = ["infantry_expert", "ambusher", "adaptable", "camouflage_expert", "scavenger"]
 
 
