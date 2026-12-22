@@ -18,8 +18,10 @@ import map_geometry as mg  # noqa: E402
 
 stamp, target, kind = sys.argv[1], int(sys.argv[2]), (sys.argv[3:] or ["rules"])[0]
 cap = next(f for f in sorted(glob.glob("research/claude_live/tick_*_capture.json")) if Path(f).name[5:20] >= stamp)
-log = next(f for f in sorted(glob.glob(f"research/claude_live/{kind}/{kind}_*.json")) if Path(f).stem[-15:] >= Path(cap).name[5:20])
-L = json.loads(Path(log).read_text(encoding="utf-8"))
+logs = sorted(glob.glob(f"research/claude_live/{kind}/{kind}_*.json"))
+k = next(i for i, f in enumerate(logs) if Path(f).stem[-15:] >= Path(cap).name[5:20])
+L = json.loads(Path(logs[k]).read_text(encoding="utf-8"))
+before = json.loads(Path(logs[k - 1]).read_text(encoding="utf-8")) if k else {}  # what the rules knew when the beat began
 d = decide_v0.load_input(Path(cap), None, True)
 w, g = d["world"], d["meta"]["game_time"]
 land = {t: set(json.loads(Path("research/rules_fixtures/start_0814_land.json").read_text())[t]) for t in ("POL",)}
@@ -34,11 +36,15 @@ class World:
     def divisions_in(self, tag, provs):
         return {p: self.seen[tag][str(p)] for p in provs if (self.seen.get(tag) or {}).get(str(p))}
 
+    def stacks_in(self, tag, provs):
+        org = (L.get("front_org") or {}).get(tag) or {}
+        return {p: [org[str(p)]] for p in provs if org.get(str(p)) is not None}
+
     def controller_tag(self, p):
         return self.ctrl.get(p) or ("POL" if p in land["POL"] else "GER")
 
 
-state = {k: v for k, v in (L.get("state") or {}).items() if k in ("sent", "cuts", "operation", "rail", "supply_lines", "battles", "start")}
+state = {k: v for k, v in (before.get("state") or {}).items() if k in ("sent", "cuts", "operation", "rail", "supply_lines", "battles", "start")}
 barred = set((L.get("state") or {}).get("defense_units") or [])
 f = focus._Field(d, dict(state), set(), World(), barred)
 b = f.battles.get(target)
