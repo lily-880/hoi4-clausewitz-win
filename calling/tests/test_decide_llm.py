@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "calling"))
 
 import decide_llm  # noqa: E402
 import generalissimo_output as g  # noqa: E402
+import plan_orders  # noqa: E402
 
 GT = {"year": 1936, "month": 1, "day": 5, "hour": 12}
 
@@ -37,17 +38,21 @@ class DecideLLM(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self._saved = (decide_llm._call, decide_llm.api_key, decide_llm.ARCHIVE)
-        decide_llm.ARCHIVE = Path(self.tmp.name)
-        decide_llm.api_key = lambda: "test-key"
+        tmp = Path(self.tmp.name)
+        # nothing of the live run may be read or written: the order of battle comes from the game,
+        # the campaign plan and the assault report are files of the running commander
+        for owner, name, value in ((decide_llm, "_call", None), (decide_llm, "ARCHIVE", tmp),
+                                   (decide_llm, "api_key", lambda: "test-key"),
+                                   (decide_llm, "PLAN_FILE", tmp / "plan.json"),
+                                   (decide_llm, "ASSAULT_FILE", tmp / "assaults.json"),
+                                   (plan_orders, "view", lambda doc, *a, **k: {
+                                       "armies": [], "army_groups": [], "border_fronts": {}})):
+            self.addCleanup(setattr, owner, name, getattr(owner, name))
+            setattr(owner, name, value)
         self.calls = []
 
-        def restore():
-            decide_llm._call, decide_llm.api_key, decide_llm.ARCHIVE = self._saved
-        self.addCleanup(restore)
-
     def fake(self, obj):
-        def _c(messages, key):
+        def _c(messages, key, retries=3, effort=None):
             self.calls.append(messages)
             if isinstance(obj, Exception):
                 raise obj
@@ -88,7 +93,9 @@ class DecideLLM(unittest.TestCase):
     def test_garbage_reply_falls_back_to_rules(self):
         self.fake("这不是 JSON")
         out = decide_llm.decide(doc())
-        self.assertTrue(any("大模型本拍不可用" in r for r in out["brief"]["risks"]))
+        self.assertEqual(len(self.calls), 2)  # asked again once, with less thinking
+        self.assertEqual(out["orders"], [])
+        self.assertTrue(any("没有给出可用答复" in r for r in out["brief"]["risks"]))
 
     def test_network_error_falls_back(self):
         import urllib.error
@@ -100,13 +107,16 @@ class DecideLLM(unittest.TestCase):
         import http.client
         self.fake(http.client.IncompleteRead(b"x"))
         out = decide_llm.decide(doc())
-        self.assertTrue(any("大模型本拍不可用" in r for r in out["brief"]["risks"]))
+        self.assertEqual(len(self.calls), 2)  # asked again once, with less thinking
+        self.assertEqual(out["orders"], [])
+        self.assertTrue(any("没有给出可用答复" in r for r in out["brief"]["risks"]))
 
     def test_digest_is_compact_and_has_no_evidence(self):
         dig = decide_llm.digest(doc())
-        self.assertEqual(dig["stance"], "annihilate")
-        self.assertEqual(dig["own_units"][0], {"id": 1, "name": "#1", "prov": 10, "kind": "unknown",
-                                               "width": 20.0, "org": 50, "hp": 0})
+        row = dict(zip(dig["units_columns"], dig["units"][0]))
+        self.assertEqual(row, {"id": 1, "name": "#1", "prov": 10, "kind": "unknown", "org": 50, "army_id": None,
+                               "marching": 0, "combat": None, "region": None})
+        self.assertNotIn("evidence", json.dumps(dig))
 
     def test_home_defense_guard(self):
         """West-line province 10 faces FRA (not a primary target): with 2 divisions
