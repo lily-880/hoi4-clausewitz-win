@@ -164,14 +164,20 @@ def finishing_cities(need: float, cities: list[tuple[int, float, float]]) -> set
     return {c[0] for c in chosen}
 
 
+def lasts(choice: dict | None, now: datetime | None) -> bool:
+    """Is something the commander ordered for a time ({"until": iso date or None}) still in force?"""
+    if not choice:
+        return False
+    try:
+        return now is None or choice.get("until") is None or datetime.fromisoformat(choice["until"]) > now
+    except (TypeError, ValueError):
+        return False
+
+
 def main_effort(state: dict, now: datetime | None) -> int | None:
     """The city the commander named as main effort, while it lasts."""
-    e = state.get("main_effort") or {}
-    try:
-        over = now is not None and e.get("until") is not None and datetime.fromisoformat(e["until"]) <= now
-    except (TypeError, ValueError):
-        over = True
-    return None if over else e.get("target")
+    e = state.get("main_effort")
+    return e.get("target") if lasts(e, now) else None
 
 
 class _Battle:
@@ -288,6 +294,9 @@ class _Field:
         self.calls: dict[int, dict] = {}
         self.finish: set[int] = set()
         self.land: set[int] = set()           # what the enemies hold, as far as it hangs together
+        self.ready: dict[int, float] = {}     # province next to us -> days until an attack can begin there
+        self.guess = encircle.UNSEEN          # divisions per province we cannot see into
+        self.op: dict | None = None           # the cut we are working on
         self.rail: dict[int, float] = {}      # railway provinces still missing on a supply line -> their worth
         self.closing: set[int] = set()        # our provinces that close a pocket
         self.kept: set[int] = set()           # battles nobody is taken from (reinforced this beat)
@@ -423,7 +432,8 @@ class _Field:
 
     def _operation(self, state: dict, world) -> None:
         """The cut we are working on (encircle.py): its provinces next to us count more; those we
-        have taken stay held while the pocket behind them holds out."""
+        have taken stay held while the pocket behind them holds out. A cut the commander chose stays as
+        long as it can be closed; the commander may also want none for a while (`no_cut`)."""
         if not (self.battles and hasattr(world, "controller_tag") and hasattr(world, "divisions_in")):
             return
         try:
@@ -433,13 +443,19 @@ class _Field:
         if not land:
             return
         self.land = land
-        ready = {p: self.delay(b) for p, b in self.battles.items()}
+        self.ready = {p: self.delay(b) for p, b in self.battles.items()}
         total = sum(world.division_count(t) or 0 for t in self.enemies) if hasattr(world, "division_count") else 0
         hidden = len(land - set(self.battles))
+        if total and hidden:
+            self.guess = min(1.0, max(0, total - sum(self.seen.values())) / hidden)
         rows = [dict(r) for r in state.get("cuts") or [] if set(r["pocket"]) & land]
-        op = encircle.choose(land, ready, self.seen, (state.get("operation") or {}).get("cut"),
-                             guess=min(1.0, max(0, total - sum(self.seen.values())) / hidden) if total and hidden else None)
-        state["operation"] = op
+        old = state.get("operation") or {}
+        op = None
+        if not lasts(state.get("no_cut"), self.now):
+            op = encircle.choose(land, self.ready, self.seen, old.get("cut"), self.guess, firm=bool(old.get("by")))
+            if op and old.get("by") and set(op["cut"]) <= set(old["cut"]):
+                op["by"] = old["by"]
+        state["operation"] = self.op = op
         if op:
             for r in rows:
                 if set(op["cut"]) <= set(r["cut"]):
@@ -686,6 +702,22 @@ def outlook(doc: dict, state: dict, world=None, exclude=()) -> list[dict]:
                        free=sum(1 for q in b.wet for r in f.rows_at.get(q) or [] if r["from"] is None))
         out.append(row)
     return sorted(out, key=lambda r: -r["surrender_gain_pct"] / max(r["days"], 1.0))
+
+
+def cuts(doc: dict, state: dict, world=None, exclude=(), top: int = 3) -> list[dict]:
+    """The encirclements a commander can choose from, as encircle.py rates them: first the one the rules
+    would work on, then the best others that trap other divisions. Each with the `cities` it takes or
+    cuts off (province -> surrender points) and the number of our divisions that can take part."""
+    f = _Field(doc, dict(state), set(), world, exclude)
+    rows = [dict(f.op)] if f.op else []
+    for o in encircle.options(f.land, f.ready, f.seen, top + 1, f.guess) if f.land else []:
+        if not any(encircle.alike(o, r) for r in rows):
+            rows.append(o)
+    gain = {pid: g for pid, g, _, _ in f.cities} if rows else {}
+    for o in rows:
+        o["cities"] = {p: gain[p] for p in sorted(set(o["pocket"]) | set(o["cut"])) if p in gain}
+        o["forces"] = len({u for p in o["cut"] if p in f.battles for u in f.callable(f.battles[p])})
+    return rows[:top]
 
 
 def focus_orders(doc: dict, state: dict, busy: set, world=None, exclude=()) -> tuple[list[dict], list[dict]]:

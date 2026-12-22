@@ -43,7 +43,7 @@ VERSION = "decide_hybrid"
 LOG_DIR = HERE.parent / "research" / "claude_live" / "hybrid"
 PROMPT_FILE = HERE / "hybrid_prompt.md"
 MAX_QUESTIONS = 4             # questions per call; the rest wait for the next beat (cooldown not set)
-KIND_ORDER = ("本土失地", "包围圈形成", "出现缺口", "攻势放缓", "进攻停滞", "例行检查")
+KIND_ORDER = ("本土失地", "包围圈形成", "合围机会", "出现缺口", "攻势放缓", "进攻停滞", "例行检查")
 RETAKE_BOOST_H = 48           # a stronger retake the model chose lasts this long
 ASSAULT_MAX_H = 120           # an assault is repeated each beat at most this long
 MODES = ("rush", "balanced", "careful")
@@ -170,6 +170,17 @@ def apply_choice(doc: dict, q: dict, option: dict, state: dict, pview: dict, now
         hours = int(eff.get("hours") or ev.EFFORT_HOURS)
         state["main_effort"] = {"target": eff["target"], "until": _iso(now + timedelta(hours=hours)) if now else None}
         return {"done": f"集中突破的重点放在 {eff['target']}，持续 {hours} 小时"}
+    if kind == "cut":
+        cut = [p for p in eff.get("cut") or [] if type(p) is int]
+        if not cut:
+            return {"skipped": "找不到切断线"}
+        state["operation"] = {"cut": cut, "by": "commander"}
+        state.pop("no_cut", None)
+        return {"done": f"合围：沿 {cut} 切断"}
+    if kind == "no_cut":
+        hours = int(eff.get("hours") or ev.ASK_COOLDOWN_H)
+        state["no_cut"] = {"until": _iso(now + timedelta(hours=hours)) if now else None}
+        return {"done": f"{hours} 小时内不做合围，兵力用来打城市"}
     if kind == "retake":
         n = int(eff.get("divisions") or decide_rules.RETAKE_DIVISIONS)
         state["retake_boost"] = {"divisions": n, "until": _iso(now + timedelta(hours=RETAKE_BOOST_H)) if now else None}

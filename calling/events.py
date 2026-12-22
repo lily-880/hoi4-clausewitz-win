@@ -15,6 +15,9 @@ Effects (applied by decide_hybrid, then carried out by the doctrine or as divisi
                                                                         in the way toward pid
   {"kind": "effort", "target": pid, "hours": h}                         the concentrated attacks
                                                                         (focus.py) favour this city
+  {"kind": "cut", "cut": [pid, ...]}                                    encircle: take this chain of
+                                                                        provinces (encircle.py)
+  {"kind": "no_cut", "hours": h}                                        no encirclement for a while
   {"kind": "retake", "divisions": n}                                    per lost home province
   {"kind": "mode", "formation": "leader:<id>", "mode": "rush|balanced|careful"}
   {"kind": "air", "leader_id": id}                                      air force to this army
@@ -37,6 +40,7 @@ ASSAULT_SIZES = (6, 12)
 ASSAULT_MIN_READY = 2         # an assault is offered only when this many divisions can join it now
 ASSAULT_SCAN = 30             # provinces of a gap or pocket tried as the assault's target
 EFFORT_HOURS = 96             # a main effort lasts this long
+CUT_CHOICES = 3               # encirclements offered at once
 
 
 def _cool(state: dict, key: str, now: datetime | None, hours: float = ASK_COOLDOWN_H) -> bool:
@@ -72,6 +76,14 @@ def _city_text(r: dict) -> str:
         return head + f"离我方领土 {r['hops']} 个省，估计要 {r['days']} 天）"
     return head + (f"紧挨我军，守军 {r['defenders']} 个师、组织度合计 {r['enemy_org']}，我方 {r['attacking']} 个师在打，"
                    f"旁边共有我军 {r['near']} 个师，其中 {r['free']} 个有空，全用上估计 {r['days']} 天）")
+
+
+def _cut_text(o: dict) -> str:
+    """One encirclement of focus.cuts in words."""
+    cities = "、".join(f"{p}（+{g:g}%）" for p, g in o["cities"].items())
+    return (f"沿 {'–'.join(str(p) for p in o['cut'])} 切断，约困住 {o['trapped']:g} 个师（{len(o['pocket'])} 个省），"
+            f"估计 {o['days']:g} 天合拢；切断线上看得见的守军 {o['defenders']} 个师，我方能参加的 {o['forces']} 个师；"
+            + (f"切断线上和包围圈里的城市：{cities}" if cities else "里面没有城市"))
 
 
 def _ready(doc: dict, provinces: list[int], want: int) -> tuple[int, int] | None:
@@ -187,7 +199,20 @@ def detect(doc: dict, pview: dict, world, state: dict, paths: dict) -> list[dict
                 events.append({"id": f"gap:{enemy}", "kind": "出现缺口",
                                "text": f"{enemy} 与我方接壤的省份中有 {len(g)} 个相连的省没有看到守军：{g[:8]}",
                                "facts": {}, "options": opts, "default": 0})
-    # 3. enemy pockets
+    # 3. where to encircle: the campaign's next operation
+    if holders and _cool(state, "cut", now):
+        cuts = focus.cuts(doc, state, world, doctrine.defensive_units(doc, pview, state), CUT_CHOICES)
+        if cuts:
+            opts = [{"id": 0, "text": f"规则选的：{_cut_text(cuts[0])}", "effect": {"kind": "keep"}}]
+            opts += [{"id": n, "text": _cut_text(o), "effect": {"kind": "cut", "cut": o["cut"]}}
+                     for n, o in enumerate(cuts[1:], 1)]
+            opts.append({"id": len(opts), "text": f"{ASK_COOLDOWN_H // 24} 天内不做合围，这些师都用来打城市",
+                         "effect": {"kind": "no_cut", "hours": ASK_COOLDOWN_H}})
+            cities = focus.outlook(doc, state, world, doctrine.defensive_units(doc, pview, state))
+            events.append({"id": "cut", "kind": "合围机会",
+                           "text": f"敌方土地上有 {len(cuts)} 处可以切断敌军，选一处作为下一步的合围行动",
+                           "facts": {"剩下的城市": [_city_text(r) for r in cities[:5]]}, "options": opts, "default": 0})
+    # 4. enemy pockets
     top = (doc.get("_ext") or {}).get("topology") or {}
     for pk in top.get("enemy_pockets", []):
         if pk.get("owner") not in doctrine.attack_targets(doc):
@@ -212,7 +237,7 @@ def detect(doc: dict, pview: dict, world, state: dict, paths: dict) -> list[dict
         events.append({"id": key, "kind": "包围圈形成",
                        "text": f"{pk['owner']} 有 {pk.get('provinces')} 个省被切断（例如 {sample[:4]}）",
                        "facts": {}, "options": opts, "default": 0})
-    # 4. home provinces held by the enemy
+    # 5. home provinces held by the enemy
     try:
         import decide_llm as dl
         lost = dl.home_lost(doc)
@@ -223,7 +248,7 @@ def detect(doc: dict, pview: dict, world, state: dict, paths: dict) -> list[dict
                 {"id": 1, "text": "加大反击：每个失地 12 个师", "effect": {"kind": "retake", "divisions": 12}}]
         events.append({"id": "home_lost", "kind": "本土失地", "text": f"本土有 {len(lost)} 个省被敌军占领：{lost[:8]}",
                        "facts": {}, "options": opts, "default": 0})
-    # 5. a week without a question: execution mode and air force
+    # 6. a week without a question: execution mode and air force
     if not events and _cool(state, "review", now, hours=REVIEW_EVERY_H) and state.get("asked"):
         opts = [{"id": 0, "text": "维持现状（规则默认）", "effect": {"kind": "keep"}}]
         for f in holders:

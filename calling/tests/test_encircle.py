@@ -53,6 +53,15 @@ class EncircleTest(unittest.TestCase):
         self.assertAlmostEqual(best["trapped"], sum(self.seen.get(p, encircle.UNSEEN) for p in best["pocket"]), 1)
         self.assertLess(best["days"], encircle.MAX_DAYS)
 
+    def test_a_cut_the_commander_chose_is_kept_against_a_better_one(self):
+        best = encircle.options(LAND, at_once(LAND), self.seen)[0]
+        poor = [pid(5, y) for y in (3, 4, 5)]  # one province further west: more defenders, fewer trapped
+        seen = {**self.seen, **{p: 2 for p in poor}}
+        self.assertNotEqual(set(encircle.choose(LAND, at_once(LAND), seen, poor)["cut"]), set(poor))
+        self.assertEqual(set(encircle.choose(LAND, at_once(LAND), seen, poor, firm=True)["cut"]), set(poor))
+        gone = {**seen, **{p: 9 for p in poor}}  # it can no longer be closed in time
+        self.assertEqual(set(encircle.choose(LAND, at_once(LAND), gone, poor, firm=True)["cut"]), set(best["cut"]))
+
     def test_the_operation_goes_on_until_the_pocket_is_closed(self):
         cut = encircle.options(LAND, at_once(LAND), self.seen)[0]["cut"]
         land = LAND - {pid(6, 3)}  # the first province is taken

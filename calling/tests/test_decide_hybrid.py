@@ -17,6 +17,7 @@ sys.path[:0] = [str(ROOT / "calling"), str(ROOT / "scripts")]
 import decide_hybrid as dh  # noqa: E402
 import decide_v0  # noqa: E402
 import doctrine  # noqa: E402
+import focus  # noqa: E402
 
 FIX = ROOT / "research" / "rules_fixtures"
 
@@ -39,6 +40,22 @@ class FakeWorld:
 
     def capital(self, tag):
         return None
+
+
+class SeeingWorld(FakeWorld):
+    """One that also knows who holds the ground behind the front and where the enemy's stacks next to
+    our ground stand: one division in every other province of it."""
+
+    def __init__(self, doc):
+        super().__init__(doc)
+        me = doc["meta"]["player_country"]
+        ours = {b["province_id"] for b in doc["_ext"]["own_border"]} | {
+            p["province_id"] for p in doc["world"]["provinces"] if (p.get("controller") or {}).get("index") == me["index"]}
+        land = set(json.loads((FIX / "start_0814_land.json").read_text(encoding="utf-8"))["POL"]) - ours
+        self.c.update({p: me["tag"] for p in ours} | {p: "POL" for p in land if p not in self.c})
+
+    def divisions_in(self, tag, provinces):
+        return {p: 1 for p in provinces if p % 2}
 
 
 def load(name):
@@ -165,6 +182,51 @@ class Hybrid(unittest.TestCase):
         doc2, pview = load("mid_0911")
         rules = doctrine.decide(doc2, pview, FakeWorld(doc2), {}, state=slow_state(doc2))
         self.assertEqual(rec["plan_orders"], rules["plan_orders"])
+
+    def beat_with_cuts(self, kind, state=None):
+        """One beat in which the model takes the first option of this kind in the encirclement question."""
+        doc, pview = load("mid_0911")
+        for u in doc["world"]["own_units"]:
+            u["organization"] = 70.0
+        state = state or doctrine.load_state(doc)
+        questions = []
+
+        def ask(situation, qs):
+            questions.extend(qs)
+            q = next(q for q in qs if q["id"] == "cut")
+            opt = next(o for o in q["options"] if o["effect"]["kind"] == kind)
+            return {"reply": {"choices": [{"event_id": "cut", "option": opt["id"], "reason": "测试"}]}}
+        rec = dh.decide_core(doc, pview, SeeingWorld(doc), {}, state, ask, [])
+        return next((q for q in questions if q["id"] == "cut"), None), state, rec
+
+    def test_the_chosen_encirclement_is_worked_on_and_kept(self):
+        q, state, rec = self.beat_with_cuts("cut")
+        self.assertEqual(q["options"][0]["effect"], {"kind": "keep"})
+        self.assertIn("切断", q["options"][0]["text"])
+        chosen = next(o for o in q["options"] if o["effect"]["kind"] == "cut")["effect"]["cut"]
+        op = state["operation"]
+        self.assertEqual((op["cut"], op["by"]), (chosen, "commander"))
+        self.assertGreaterEqual(op["trapped"], 3)
+        json.dumps(state)
+        # the next beat does not ask again and stays with it, whatever the rules would prefer
+        doc, pview = load("mid_0911")
+        asked = []
+        dh.decide_core(doc, pview, SeeingWorld(doc), {}, state, lambda s, qs: asked.extend(qs) or {"reply": None}, [])
+        self.assertNotIn("cut", [x["id"] for x in asked])
+        self.assertEqual((state["operation"]["cut"], state["operation"]["by"]), (chosen, "commander"))
+
+    def test_no_encirclement_for_a_while(self):
+        q, state, rec = self.beat_with_cuts("no_cut")
+        self.assertIsNone(state["operation"])
+        self.assertTrue(all(r["trap"] == 0 for r in rec["focus"]))
+        doc, _ = load("mid_0911")
+        self.assertTrue(focus.lasts(state["no_cut"], doctrine.game_time(doc)))
+        self.assertFalse(focus.lasts(state["no_cut"], doctrine.game_time(doc) + timedelta(hours=97)))
+
+    def test_the_rules_choice_leaves_the_operation_to_the_rules(self):
+        _, state, _ = self.beat_with_cuts("keep")
+        self.assertTrue(state["operation"])
+        self.assertNotIn("by", state["operation"])
 
     def test_no_stall_in_the_opening_days(self):
         doc, pview = load("mid_0911")

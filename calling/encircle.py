@@ -140,13 +140,21 @@ def running(chain: list[int], land: set[int], ours: dict[int, float], seen: dict
 
 
 def choose(land: set[int], ours: dict[int, float], seen: dict[int, int], before: list[int] | None,
-           guess: float | None = None) -> dict | None:
+           guess: float | None = None, firm: bool = False) -> dict | None:
     """The operation for this beat: the running one unless another is clearly better. `guess`:
-    divisions per province we cannot see into (the enemy's total less those we see)."""
+    divisions per province we cannot see into (the enemy's total less those we see). `firm`: the
+    commander chose the running one, it is kept as long as it can still be closed."""
     guess = UNSEEN if guess is None else guess
-    best = next(iter(options(land, ours, seen, 1, guess)), None)
     old = running(before, land, ours, seen, guess) if before else None
+    if old and firm:
+        return old
+    best = next(iter(options(land, ours, seen, 1, guess)), None)
     return old if old and (best is None or old["score"] >= KEEP * best["score"]) else best
+
+
+def alike(a: dict, b: dict) -> bool:
+    """Do two cuts trap mostly the same divisions?"""
+    return len(set(a["pocket"]) & set(b["pocket"])) >= 0.5 * min(len(a["pocket"]), len(b["pocket"]))
 
 
 def options(land: set[int], ours: dict[int, float], seen: dict[int, int], top: int = 3,
@@ -173,7 +181,7 @@ def options(land: set[int], ours: dict[int, float], seen: dict[int, int], top: i
             found[cut] = _judge(chain, land, ours, seen, nb, price, guess)
     out: list[dict] = []
     for o in sorted((o for o in found.values() if o), key=lambda o: (-o["score"], len(o["cut"]))):
-        if all(len(set(o["pocket"]) & set(q["pocket"])) < 0.5 * min(len(o["pocket"]), len(q["pocket"])) for q in out):
+        if not any(alike(o, q) for q in out):
             out.append(o)
         if len(out) >= top:
             break
