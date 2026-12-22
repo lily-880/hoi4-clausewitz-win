@@ -164,6 +164,12 @@ def apply_choice(doc: dict, q: dict, option: dict, state: dict, pview: dict, now
     if kind == "air":
         state["air"] = {"leader_id": eff.get("leader_id"), "force": True, "set": state.get("last")}
         return {"done": f"空军改为支援将领 {eff.get('leader_id')} 的集团军"}
+    if kind == "effort":
+        if type(eff.get("target")) is not int:
+            return {"skipped": "找不到重点城市"}
+        hours = int(eff.get("hours") or ev.EFFORT_HOURS)
+        state["main_effort"] = {"target": eff["target"], "until": _iso(now + timedelta(hours=hours)) if now else None}
+        return {"done": f"集中突破的重点放在 {eff['target']}，持续 {hours} 小时"}
     if kind == "retake":
         n = int(eff.get("divisions") or decide_rules.RETAKE_DIVISIONS)
         state["retake_boost"] = {"divisions": n, "until": _iso(now + timedelta(hours=RETAKE_BOOST_H)) if now else None}

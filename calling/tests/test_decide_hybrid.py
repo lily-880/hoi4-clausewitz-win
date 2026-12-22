@@ -149,6 +149,23 @@ class Hybrid(unittest.TestCase):
         self.assertTrue(lines and "总司令" in lines[0]["reason"])
         self.assertEqual(state.get("force_add"), {})  # consumed by the doctrine
 
+    def test_main_effort_turns_the_concentrated_attacks_to_the_city(self):
+        def answer(qs):
+            q, opt = question_with(qs, "effort")
+            self.question, self.city = q, opt["effect"]["target"]
+            return {"choices": [{"event_id": q["id"], "option": opt["id"], "reason": "测试"}]}
+        doc, state, rec = self.run_beat("mid_0911", answer)
+        self.assertEqual(state["main_effort"]["target"], self.city)
+        self.assertGreater(state["main_effort"]["until"], doctrine.game_time(doc).isoformat())
+        self.assertIn(self.city, [k["province_id"] for k in doc["_ext"]["topology"]["key_targets"]])
+        self.assertTrue(self.question["facts"]["剩下的城市"])
+        self.assertTrue(any("重点" in o["text"] for o in self.question["options"]))
+        # the arrows stay as the rules would have them
+        doctrine.STATE_FILE.unlink(missing_ok=True)
+        doc2, pview = load("mid_0911")
+        rules = doctrine.decide(doc2, pview, FakeWorld(doc2), {}, state=slow_state(doc2))
+        self.assertEqual(rec["plan_orders"], rules["plan_orders"])
+
     def test_no_stall_in_the_opening_days(self):
         doc, pview = load("mid_0911")
         state = doctrine.load_state(doc)

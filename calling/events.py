@@ -13,6 +13,8 @@ Effects (applied by decide_hybrid, then carried out by the doctrine or as divisi
   {"kind": "assault_block", "formation": id, "line_target": pid, "enemy": tag, "divisions": n,
    "hours": h}                                                          ... on the enemy province
                                                                         in the way toward pid
+  {"kind": "effort", "target": pid, "hours": h}                         the concentrated attacks
+                                                                        (focus.py) favour this city
   {"kind": "retake", "divisions": n}                                    per lost home province
   {"kind": "mode", "formation": "leader:<id>", "mode": "rush|balanced|careful"}
   {"kind": "air", "leader_id": id}                                      air force to this army
@@ -22,6 +24,7 @@ from __future__ import annotations
 from datetime import datetime
 
 import doctrine
+import focus
 import grab
 import map_geometry as mg
 
@@ -33,6 +36,7 @@ GAP_MIN = 3                   # enemy border provinces without a defender seen, 
 ASSAULT_SIZES = (6, 12)
 ASSAULT_MIN_READY = 2         # an assault is offered only when this many divisions can join it now
 ASSAULT_SCAN = 30             # provinces of a gap or pocket tried as the assault's target
+EFFORT_HOURS = 96             # a main effort lasts this long
 
 
 def _cool(state: dict, key: str, now: datetime | None, hours: float = ASK_COOLDOWN_H) -> bool:
@@ -59,6 +63,15 @@ def _lines(f: dict) -> list[int]:
 def _vp_text(c: dict) -> str:
     return (f"{c['province_id']}（胜利点 {c['victory_points']}，拿下后投降进度 +{c.get('surrender_gain_pct')}%，"
             f"附近敌军 {c['defenders']} 个师，离前线中心约 {c['distance']:.0f} 个地图单位）")
+
+
+def _city_text(r: dict) -> str:
+    """One city of focus.outlook in words."""
+    head = f"{r['province_id']}（拿下后投降进度 +{r['surrender_gain_pct']}%，"
+    if not r["next_to_us"]:
+        return head + f"离我方领土 {r['hops']} 个省，估计要 {r['days']} 天）"
+    return head + (f"紧挨我军，守军 {r['defenders']} 个师、组织度合计 {r['enemy_org']}，我方 {r['attacking']} 个师在打，"
+                   f"旁边共有我军 {r['near']} 个师，其中 {r['free']} 个有空，全用上估计 {r['days']} 天）")
 
 
 def _ready(doc: dict, provinces: list[int], want: int) -> tuple[int, int] | None:
@@ -146,9 +159,16 @@ def detect(doc: dict, pview: dict, world, state: dict, paths: dict) -> list[dict
                                                           f"挡路的敌方省份 {blk}",
                                  "effect": {"kind": "assault_block", "formation": main["id"], "line_target": c["province_id"],
                                             "enemy": enemy, "divisions": ready[1], "hours": 72}})
+            cities = [r for r in focus.outlook(doc, state, world, doctrine.defensive_units(doc, pview, state))
+                      if r["enemy"] == enemy]
+            for r in cities[:2]:
+                opts.append({"id": len(opts), "text": f"把集中突破的重点放在 {_city_text(r)}：{EFFORT_HOURS // 24} 天内"
+                                                      f"有空的和多余的师优先派去，箭头不变",
+                             "effect": {"kind": "effort", "target": r["province_id"], "hours": EFFORT_HOURS}})
             events.append({"id": f"slow:{enemy}", "kind": "攻势放缓",
                            "text": f"对 {enemy} 的投降进度 {EARLY_STALL_DAYS} 天只涨了 {gain} 点（现在 {h[-1][1]}%）",
-                           "facts": {"主力": main["name"], "现有箭头": _lines(main), "主力各师状态": _use(pview, main["id"])},
+                           "facts": {"主力": main["name"], "现有箭头": _lines(main), "主力各师状态": _use(pview, main["id"]),
+                                     "剩下的城市": [_city_text(r) for r in cities[:5]]},
                            "options": opts, "default": 0})
         # 2. a gap in the enemy line
         for g in _gaps(doc, enemy, world)[:1]:
