@@ -160,6 +160,21 @@ class FocusTest(unittest.TestCase):
         self.assertEqual(len(mine), sum(1 for r in free if r["target"] == TARGET) - 2)
         self.assertFalse(set(mine) & set(ids[:2]))
 
+    def test_divisions_leave_a_hopeless_attack_for_an_empty_province(self):
+        # an empty province worth something next to a province whose divisions all attack a strong stack
+        q, empty, strong = next((q, a, b) for a in BORDER if worth(a) >= focus.EMPTY_VALUE for q in ring(a)
+                                for b in BORDER if b != a and q in ring(b))
+        doc = stand(fresh(), {q: 4})
+        ids = [u["unit_id"] for u in doc["world"]["own_units"]]
+        counts = {p: 9 for p in BORDER if p != empty}
+        doc["world"]["combats"] = [{"province_id": strong, "attacker_unit_ids": ids, "defender_unit_ids": [90001],
+                                    "casualties": {"enemy_org_loss": 1.0}}]
+        rows, _ = self.run_focus(copy.deepcopy(doc), counts)
+        self.assertEqual([r["target"] for r in rows], [empty] * focus.EMPTY_WANT)
+        counts[strong] = 1  # an attack that gets somewhere is not robbed
+        rows, _ = self.run_focus(copy.deepcopy(doc), counts)
+        self.assertEqual([r for r in rows if r["target"] == empty], [])
+
     def test_the_measured_pace_corrects_the_estimate(self):
         q = next(q for q in ring(TARGET) if dry(q, TARGET))
         doc = stand(fresh(), {q: 14})

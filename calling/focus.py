@@ -324,7 +324,10 @@ class _Field:
         cities = [(pid, gain * weight.get(pid, 1.0)) for pid, gain, _, _ in self.cities]
         for p, b in self.battles.items():
             b.value = value_of(p, cities, self.pocket)
-        self.spare_of = {p: (b.count() if b.d and b.days() > HOPELESS_DAYS and b.value < CITY_VALUE else b.surplus())
+        # whatever the province is worth: with this long to go the divisions do more elsewhere (rules
+        # run 4, 1939-08-24: two empty provinces on the way to the capital, and the divisions next to
+        # them in an attack on three defenders that would have taken weeks)
+        self.spare_of = {p: (b.count() if b.d and b.days() > HOPELESS_DAYS else b.surplus())
                          for p, b in self.battles.items()}
 
     def threatened(self, q: int, target: int) -> bool:
@@ -439,6 +442,7 @@ def focus_orders(doc: dict, state: dict, busy: set, world=None, exclude=()) -> t
         if gain / len(chosen) < MIN_GAIN:
             continue
         b = battles[p]
+        f.spare_of[p] = 0  # reinforced: nobody is taken from it again this beat
         for r in chosen[:MAX_ORDERS - len(out)]:
             busy.add(r["id"])
             present[r["q"]] -= 1
