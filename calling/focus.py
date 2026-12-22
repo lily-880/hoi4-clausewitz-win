@@ -84,6 +84,9 @@ EMPTY_WANT = 2                # divisions sent into a province without defenders
 EMPTY_VALUE = 0.8             # ... when it is worth this much (the plan walks into the others)
 MIN_ORG = 45                  # battles fought with less organisation went half as fast
 MIN_ORG_WALK = 15             # enough to walk into a province nobody defends
+TIRED_ORG = 25                # enough to finish off a stack in a worse state: one that is beaten ...
+TIRED_DAYS = 3.0              # ... in so many days (rules run 6, 1939-08-26: the capital had one division left with 5
+                              # organisation, two of ours with 36 stood next to it and nobody attacked it)
 WORN = 15.0                   # an enemy stack with less organisation per division walks nowhere
 MAX_DAYS = 4.0                # an attack is worth reinforcing when it then takes at most this long ...
 MAX_DAYS_CITY = 10.0          # ... or this long, for a province worth CITY_VALUE or more
@@ -623,6 +626,10 @@ class _Field:
         # nearly won: it is free by the next beat anyway
         return self.battles[f].days() > WON and gain >= SWAP * self.loss(r, taken)
 
+    def finishes(self, r: dict, b: _Battle) -> bool:
+        """Can a tired division next to b do this? Walk in where nobody is left, or beat what is about to break."""
+        return b.d <= 0 or (r["org"] >= TIRED_ORG and b.days(b.strength(r["q"])) <= TIRED_DAYS)
+
     def pick(self, q: int, target: int, taken: set, left: dict) -> dict | None:
         """The next division of q that may go to the target."""
         if left.get(q, 0) <= self.must_stay(q, target):
@@ -632,7 +639,7 @@ class _Field:
         for r in self.rows_at.get(q) or []:
             if (r["id"] in self.busy and not r["guard"]) or r["id"] in taken or r["from"] == target or r["from"] in tried:
                 continue
-            if (r["tired"] and b.d > 0) or (r["guard"] and b.d <= 0):
+            if (r["tired"] and not self.finishes(r, b)) or (r["guard"] and b.d <= 0):
                 continue
             if r["pinned"] and target in self.raided.get(q, ()):
                 continue  # the game lets no defender attack those who attack him (5 of 5 orders refused, others 38 of 38 taken)
@@ -763,7 +770,7 @@ def outlook(doc: dict, state: dict, world=None, exclude=()) -> list[dict]:
             row.update(defenders=b.d, enemy_org=round(b.org), attacking=b.count(),
                        near=sum(f.present.get(q, 0) for q in b.wet),
                        free=sum(1 for q in b.wet for r in f.rows_at.get(q) or []
-                                if r["from"] is None and not (r["tired"] and b.d > 0)))
+                                if r["from"] is None and (not r["tired"] or f.finishes(r, b))))
         out.append(row)
     return sorted(out, key=lambda r: -r["surrender_gain_pct"] / max(r["days"], 1.0))
 

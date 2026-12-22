@@ -138,6 +138,21 @@ class FocusTest(unittest.TestCase):
             rows, _ = self.run_focus(doc, self.only(TARGET, n=0))
             self.assertEqual(len(rows), n)
 
+    def test_a_tired_division_finishes_off_one_that_is_worse_off(self):
+        q = next(q for q in ring(TARGET) if dry(q, TARGET))
+        def attack(enemy_org, org):
+            doc = stand(fresh(), {q: 1})
+            doc["world"]["own_units"][0]["organization"] = org
+            keep, doctrine.front_org = doctrine.front_org, lambda doc, world, tag: {TARGET: enemy_org}
+            try:
+                return any(r["target"] == TARGET for r in self.run_focus(doc, self.only(TARGET))[0])
+            finally:
+                doctrine.front_org = keep
+        self.assertTrue(attack(5.0, focus.MIN_ORG - 10))
+        self.assertFalse(attack(40.0, focus.MIN_ORG - 10))   # that takes too long for it
+        self.assertFalse(attack(5.0, focus.TIRED_ORG - 5))   # it needs rest itself
+        self.assertTrue(attack(5.0, focus.MIN_ORG + 10))
+
     def test_defenders_attack_others_but_not_those_who_attack_them(self):
         q = next(q for q in ring(TARGET) if dry(q, TARGET))
         doc = stand(fresh(), {q: 8})
