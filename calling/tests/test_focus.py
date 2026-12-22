@@ -393,6 +393,10 @@ class CallUpTest(unittest.TestCase):
         self.assertEqual(len(rows), focus.EMPTY_WANT)
 
 
+def worth_of(gain):
+    return focus.BASE_VALUE + gain
+
+
 class EndgameTest(unittest.TestCase):
     def test_the_cities_that_complete_the_points_soonest(self):
         # hybrid run 1 at 94.9 %: 5.1 points missing, one city worth 4.3 and small ones next to us
@@ -420,6 +424,36 @@ class EndgameTest(unittest.TestCase):
         self.assertFalse(a["finish"])
         self.assertTrue(b["finish"])
         self.assertGreater(b["value"], 2 * a["value"])
+
+    def test_a_weak_city_counts_though_everyone_next_to_it_is_worn_out(self):
+        # rules run 4: a city with one defender never entered the finishing set, because no fresh division
+        # stood next to it; those a day's march behind can be called up
+        q = next(q for q in ring(TARGET) if dry(q, TARGET))
+        own = {b["province_id"] for b in BASE["_ext"]["own_border"]} | {u["province_id"] for u in BASE["world"]["own_units"]}
+        back = next(p for p in mg.land_neighbours(q) if p in own and TARGET not in mg.land_neighbours(p))
+        live = FakeLive({p: (1 if p == TARGET else 9) for p in BORDER})
+
+        def days(behind):
+            doc = self.near_the_end(4.0)
+            stand(doc, {q: 1, **({back: behind} if behind else {})})
+            next(u for u in doc["world"]["own_units"] if u["province_id"] == q)["organization"] = 15.0
+            return next(r for r in focus.outlook(doc, {}, live) if r["province_id"] == TARGET)["days"]
+        self.assertLess(days(8), focus.MAX_DAYS_CITY)
+        self.assertGreater(days(0), days(8))
+
+    def test_the_slowest_of_the_finishing_cities_counts_most(self):
+        other = next(p for p in BORDER if p != TARGET and ring(p) and any(dry(q, p) for q in ring(p))
+                     and not set(ring(p)) & set(ring(TARGET)))
+        q = next(q for q in ring(TARGET) if dry(q, TARGET)); q2 = next(q for q in ring(other) if dry(q, other))
+        doc = stand(fresh(), {q: 8, q2: 8})
+        doc["_ext"]["surrender"] = {"POL": {"progress_pct": 94.0}}
+        doc["_ext"]["topology"]["key_targets"] = [
+            {"province_id": p, "victory_points": 5, "owner": "POL", "hops_from_our_land": 1, "surrender_gain_pct": 4.3}
+            for p in (TARGET, other)]
+        f = focus._Field(doc, {}, set(), FakeLive({p: {TARGET: 1, other: 3}.get(p, 9) for p in BORDER}), ())
+        self.assertEqual(f.finish, {TARGET, other})
+        quick, slow = f.battles[TARGET], f.battles[other]
+        self.assertGreater(slow.value / worth_of(4.3), quick.value / worth_of(4.3))
 
     def test_the_commanders_main_effort_counts_more_while_it_lasts(self):
         live = FakeLive({p: (1 if p == TARGET else 9) for p in BORDER})

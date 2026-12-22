@@ -28,7 +28,8 @@ if str(HERE) not in sys.path:
 import commander_view as cv  # noqa: E402
 
 TYPES = ("front_line", "offensive_line", "delete_offensive_line", "execute", "create_army",
-         "create_army_group", "appoint", "promote", "air_attach", "air_mission", "learn_trait", "execution_type")
+         "create_army_group", "appoint", "promote", "air_attach", "air_mission", "learn_trait", "execution_type",
+         "supply_trucks")
 AIR_MISSIONS = ("air_superiority", "cas")  # the two missions for supporting the land war
 MAX_PER_TICK = 12
 ARMY_MAX = 24
@@ -204,7 +205,7 @@ def view(doc: dict, session=None) -> dict:
             fronts = _fronts_of(a)
             lead = leader_info.get(a["leader_id"], {})
             armies.append({"army_id": a["id"], "name": a["name"], "army_group_id": a.get("army_group_id"),
-                           "execution_type": a.get("execution_type"),
+                           "execution_type": a.get("execution_type"), "supply_trucks": a.get("supply_trucks"),
                            "leader": lead.get("name") or a["leader_id"], "leader_id": a["leader_id"],
                            "leader_skill": lead.get("skill"),
                            "leader_rank": rank_of(a["leader_id"]),
@@ -239,7 +240,7 @@ def view(doc: dict, session=None) -> dict:
             # an army group can hold its own front and offensive line for all its armies (the
             # user's 27-day demonstration, 2026-11-27: one group plan, one deep line)
             groups.append({"army_group_id": g["id"], "army_id": g["id"], "is_army_group": True,
-                           "execution_type": g.get("execution_type"),
+                           "execution_type": g.get("execution_type"), "supply_trucks": g.get("supply_trucks"),
                            "name": g["name"], "army_ids": g.get("army_ids"),
                            "leader": lead.get("name") or g["leader_id"], "leader_id": g["leader_id"],
                            "leader_rank": rank_of(g["leader_id"]),
@@ -419,7 +420,10 @@ def validate(order: dict, doc: dict, pview: dict) -> str | None:
     t = order.get("type")
     if t not in TYPES:
         return "未知的计划命令类型"
-    armies = formations(pview) if t in ("front_line", "offensive_line", "delete_offensive_line", "execute")         else {a["army_id"]: a for a in pview.get("armies", [])}
+    # orders an army group can take as well as an army
+    armies = formations(pview) if t in ("front_line", "offensive_line", "delete_offensive_line", "execute",
+                                        "execution_type", "supply_trucks") \
+        else {a["army_id"]: a for a in pview.get("armies", [])}
     ext = doc.get("_ext") or {}
     enemies = {e["controller"]["tag"] for e in ext.get("enemy_border", []) if e.get("controller")}
     enemy_provs = {e["province_id"]: e["controller"]["tag"] for e in ext.get("enemy_border", []) if e.get("controller")}
@@ -537,6 +541,12 @@ def validate(order: dict, doc: dict, pview: dict) -> str | None:
             return "集团军或集团军群不存在"
         if order.get("mode") not in ("careful", "balanced", "rush"):
             return "mode 只能是 careful（谨慎）、balanced（平衡）或 rush（猛攻）"
+        return None
+    if t == "supply_trucks":
+        if order.get("army_id") not in formations(pview):
+            return "集团军或集团军群不存在"
+        if order.get("level") not in ("low", "medium", "high"):
+            return "level 只能是 low（低，不用卡车）、medium（中）或 high（高）"
         return None
     if t == "learn_trait":
         row = next((c for c in pview.get("commanders", []) if c.get("leader_id") == order.get("leader_id")), None)
@@ -907,6 +917,13 @@ def apply(order: dict, pview: dict, live: bool = True) -> dict:
             now = next((g.get("execution_type") for g in groups_all() if g["id"] == order["army_id"]), None)
             if now != order["mode"]:
                 res.update(ok=False, stop=f"执行模式没有改成 {order['mode']}（现在是 {now}）")
+        return res
+    if t == "supply_trucks":
+        res = orbat.set_supply_trucks(order["army_id"], order["level"], live)
+        if res.get("ok") and live:
+            now = next((g.get("supply_trucks") for g in groups_all() if g["id"] == order["army_id"]), None)
+            if now != order["level"]:
+                res.update(ok=False, stop=f"摩托化优先度没有改成 {order['level']}（现在是 {now}）")
         return res
     if t == "learn_trait":
         import leader_traits as ltr

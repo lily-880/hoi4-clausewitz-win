@@ -44,6 +44,8 @@ OPENING_GRACE_DAYS = 10      # no stall is declared in the first days of a war: 
                              # first 5 days of the war gave 0.5 points and a stall was declared)
 MAX_LINES = 3                # arrows per formation at most
 MOPUP_COOLDOWN_H = 96        # one added arrow per formation at most this often
+LOW_SUPPLY = 0.8             # divisions below this get supply by truck (the vanilla AI's own
+                             # threshold, NAI.DIVISION_SUPPLY_RATIO_TO_MOTORIZE)
 
 
 # ------------------------------------------------------------------ state
@@ -379,6 +381,7 @@ def routine(doc: dict, pview: dict, world, state: dict, paths: dict, notes: list
             continue
         orders += _offensive_upkeep(doc, f, world, state, paths, notes, now, ratios.get(f["enemy"]) or {},
                                     camps.get(f["enemy"]) or {}, aimed)
+    orders += _supply_trucks(doc, pview, table)
     orders += _traits(doc, pview, table, state)
     orders += _air(doc, pview, table, state)
     orders += _new_armies(doc, pview, table, world, state, notes)
@@ -643,6 +646,52 @@ def _offensive_upkeep(doc, f, world, state, paths, notes, now, ratio: dict, camp
     if attack_ok and (need_exec or not executing):
         orders.append({"type": "execute", "army_id": f["id"], "on": True,
                        "reason": "规则：画了新箭头或计划没在执行，执行计划"})
+    return orders
+
+
+def trucks_in_stock(doc: dict) -> int | None:
+    """Trucks in the national stock; None when the capture does not show the number."""
+    for e in ((doc.get("world") or {}).get("shortages") or {}).get("equipment") or []:
+        if e.get("equipment_type") == "motorized_equipment":
+            return e.get("stockpile")
+    return None
+
+
+def _supply_trucks(doc: dict, pview: dict, table: dict) -> list[dict]:
+    """Truck priority of the armies. The game leaves every army on "low", which uses no trucks at
+    all: the supply hubs then reach only a few provinces, and an army that has pushed deep into
+    enemy land starves while the trucks lie in the depot (rules run 4: 175 trucks in stock, half
+    of the front below a third of its supply, the attack on the capital stuck for a week).
+    Attacking armies, which leave their hubs behind, and any army short of supply get "high";
+    an army group is set in one order when all its armies need it."""
+    if trucks_in_stock(doc) == 0:
+        return []
+    units = staff.own_divisions(doc)
+    level = {a["army_id"]: a.get("supply_trucks") for a in list(pview.get("armies", [])) + list(pview.get("army_groups", []))}
+
+    def supply(f):
+        r = [s for u in f["unit_ids"] if (s := ((units.get(u) or {}).get("supply") or {}).get("ratio")) is not None]
+        return sum(r) / len(r) if r else None
+
+    want = {}
+    for f in table.values():
+        if f["is_group"] or not f["unit_ids"] or level.get(f["id"]) in (None, "high"):
+            continue
+        s = supply(f)
+        if f["role"] == "offensive" and f["enemy"]:
+            want[f["id"]] = "进攻部队会离开自己的补给枢纽"
+        elif s is not None and s < LOW_SUPPLY:
+            want[f["id"]] = f"平均补给只有 {s:.0%}"
+    orders = []
+    for g in table.values():
+        ids = [i for i in g["army_ids"] if i in table and table[i]["unit_ids"]] if g["is_group"] else []
+        if ids and all(i in want for i in ids):
+            orders.append({"type": "supply_trucks", "army_id": g["id"], "level": "high",
+                           "reason": f"规则：补给用卡车运（{want[ids[0]]}）"})
+            for i in ids:
+                want.pop(i)
+    orders += [{"type": "supply_trucks", "army_id": i, "level": "high", "reason": f"规则：补给用卡车运（{why}）"}
+               for i, why in want.items()]
     return orders
 
 

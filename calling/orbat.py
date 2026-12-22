@@ -61,8 +61,16 @@ CMD = {
     # (0 loose, 1 balanced, 2 strict, 3 immobile; UI texts PLAN_COHESION_*). The user's groups
     # were balanced, groups the commander created stayed loose.
     "cohesion_type": dict(factory=0x18D0CE0, size=0x38, vt=0x2A843E0, isvalid=0x18DE360),
+    # CSetOrderGroupMotorizationCommand (2026-12-22): +0x28 group {T_GROUP,id}, +0x30 u8 priority,
+    # written by Execute 0x18DB840 to group +0x38 and, for an army group (+0x39 set), to each of its
+    # armies (+0x230) and their divisions. Game text ARMY_MOTORIZATION_PRIORITY: out of supply range,
+    # the hubs of this army get trucks from the stock first, which carries supply further (defines:
+    # hub flow 2.8, + 2.2 when fully motorized, 60 trucks a hub). Three levels; the default "low"
+    # uses no trucks at all, and every army of ours stood on it until 2026-12-22.
+    "motorization": dict(factory=0x18D0E70, size=0x38, vt=0x2A841A0, isvalid=0x18DE360),
 }
 EXECUTION_TYPES = {"careful": 0, "balanced": 1, "rush": 2}
+MOTORIZATION = {"low": 0, "medium": 1, "high": 2}  # how far an army may take trucks for its supply
 COHESION_TYPES = {"loose": 0, "balanced": 1, "strict": 2, "immobile": 3}
 
 
@@ -167,6 +175,7 @@ class Reader:
                "execution_type": {0: "careful", 1: "balanced", 2: "rush"}.get(mode, mode),
                "cohesion_type": {0: "loose", 1: "balanced", 2: "strict", 3: "immobile"}.get(
                    self.u32(gp + 0x1A8), self.u32(gp + 0x1A8)),
+               "supply_trucks": {v: k for k, v in MOTORIZATION.items()}.get(self.p.read(gp + 0x38, 1)[0]),
                "leader_id": self.handle(lp)[1] if _ptr(lp) else None,
                "unit_ids": members, "plans": plans}
         if row["class"] == ".?AVCArmyGroup@@":
@@ -441,6 +450,13 @@ def set_execution_type(group_id: int, mode: str, live=True) -> dict:
     return post("execution_type", [(0x28, struct.pack("<II", T_GROUP, group_id)),
                                    (0x30, struct.pack("<I", EXECUTION_TYPES[mode]))], [], live)
 
+
+
+def set_supply_trucks(group_id: int, level: str, live=True) -> dict:
+    """Truck priority of an army or army group (the truck button of its panel): low / medium / high.
+    With trucks the supply hubs its divisions draw from reach further."""
+    return post("motorization", [(0x28, struct.pack("<II", T_GROUP, group_id)),
+                                 (0x30, struct.pack("<I", MOTORIZATION[level]))], [], live)
 
 
 def set_cohesion_type(group_id: int, mode: str, live=True) -> dict:

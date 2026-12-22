@@ -36,5 +36,38 @@ class TraitsTest(unittest.TestCase):
         self.assertEqual(self.pick(state, 2 + doctrine.TRAIT_RETRY_H // 24), [self.first])
 
 
+class SupplyTrucksTest(unittest.TestCase):
+    """Armies 1 and 2 attack under group 7, army 3 holds a border under group 8."""
+
+    def orders(self, trucks=50, supply=(1.0, 1.0, 1.0), level="low", role2="offensive"):
+        units = [{"unit_id": 10 * a + i, "formation": {"army_id": a}, "supply": {"ratio": r}}
+                 for a, r in zip((1, 2, 3), supply) for i in range(4)]
+        doc = {"world": {"own_units": units, "shortages": {
+            "equipment": [{"equipment_type": "motorized_equipment", "stockpile": trucks}] if trucks is not None else []}}}
+        row = lambda i, role, ids, group=(): {"id": i, "is_group": bool(group), "role": role, "enemy": "XXX",
+                                              "unit_ids": ids, "army_ids": list(group)}
+        ids = lambda a: [10 * a + i for i in range(4)]
+        table = {1: row(1, "offensive", ids(1)), 2: row(2, role2, ids(2)), 3: row(3, "defensive", ids(3)),
+                 7: row(7, "offensive", ids(1) + ids(2), (1, 2)), 8: row(8, "defensive", ids(3), (3,))}
+        pview = {"armies": [{"army_id": i, "supply_trucks": level} for i in (1, 2, 3)],
+                 "army_groups": [{"army_id": i, "supply_trucks": level} for i in (7, 8)]}
+        return [(o["army_id"], o["level"]) for o in doctrine._supply_trucks(doc, pview, table)]
+
+    def test_the_attacking_armies_get_trucks_in_one_order(self):
+        self.assertEqual(self.orders(), [(7, "high")])
+        self.assertEqual(self.orders(trucks=None), [(7, "high")])  # the number is not shown
+
+    def test_a_defending_army_gets_them_when_it_is_short_of_supply(self):
+        self.assertEqual(self.orders(supply=(1.0, 1.0, 0.5)), [(7, "high"), (8, "high")])
+
+    def test_a_group_with_an_army_that_needs_none_is_set_army_by_army(self):
+        self.assertEqual(self.orders(role2="defensive"), [(1, "high")])
+
+    def test_nothing_to_do_without_trucks_or_when_it_is_set(self):
+        self.assertEqual(self.orders(trucks=0), [])
+        self.assertEqual(self.orders(level="high"), [])
+        self.assertEqual(self.orders(level=None), [])  # not readable: leave it alone
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -124,6 +124,23 @@ class GrabTest(unittest.TestCase):
             got = 3295 in [r["target"] for r in grab.grab_orders(fresh(), st, set(), held_everywhere_but(3295))]
             self.assertEqual(got, tried, f"{hours} h after the first try")
 
+    def test_a_division_leaves_the_battle_for_a_lesser_province_to_take_an_empty_city(self):
+        # rules run 4: a city stood empty for five days next to a division attacking a worthless province
+        vp = {k["province_id"]: k.get("victory_points") or 0 for k in BASE["_ext"]["topology"]["key_targets"]}
+        worthless = next(p for p in BORDER if not vp.get(p))
+        richer = next(p for p, v in vp.items() if v > vp[3295])
+
+        def rows(target, side):
+            doc = fresh()
+            near = [u for u, p in own_province(doc).items() if p in mg.land_neighbours(3295)]
+            c = {"province_id": target, "attacker_unit_ids": [], "defender_unit_ids": []}
+            c[side] = near
+            doc["world"].setdefault("combats", []).append(c)
+            return [r["target"] for r in grab.grab_orders(doc, {}, set(), held_everywhere_but(3295))]
+        self.assertEqual(rows(worthless, "attacker_unit_ids"), [3295])
+        self.assertEqual(rows(richer, "attacker_unit_ids"), [])
+        self.assertEqual(rows(worthless, "defender_unit_ids"), [])
+
     def test_only_enemies_we_attack(self):
         doc = fresh()
         enemies = grab.offensive_enemies(doc)

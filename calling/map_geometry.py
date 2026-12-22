@@ -4,7 +4,8 @@ The commander's staff needs directions ("past the enemy capital, seen from our f
 the memory reads (adjacency, controller) do not give. map/provinces.bmp paints every province in
 the colour listed in map/definition.csv; the mean pixel of a colour is the province centre.
 
-  python -I calling/map_geometry.py build      # writes tables/province_map.json (once per game version)
+  python -I calling/map_geometry.py build      # writes tables/province_map.json and
+                                               # tables/supply_nodes.json (once per game version)
 
 Coordinates are image pixels: x to the east, y to the SOUTH (bitmap rows top-down). The world map
 wraps east-west; distances here ignore the wrap (fine for one theatre, not across the date line).
@@ -19,9 +20,11 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 TABLE = HERE / "tables" / "province_map.json"
+SUPPLY_TABLE = HERE / "tables" / "supply_nodes.json"
 GAME_DIR = Path(os.environ.get("HOI4_GAME_DIR", r"D:\STEAM\steam\steamapps\common\Hearts of Iron IV"))
 
 _cache: dict | None = None
+_hubs: frozenset | None = None
 
 
 def build(game_dir: Path = GAME_DIR) -> dict:
@@ -75,6 +78,24 @@ def build(game_dir: Path = GAME_DIR) -> dict:
             "provinces": out}
 
 
+def build_supply(game_dir: Path = GAME_DIR) -> dict:
+    """Supply hubs of the start of the game (map/supply_nodes.txt: "level province"). Hubs built
+    during a campaign are not in it."""
+    rows = [line.split() for line in (game_dir / "map" / "supply_nodes.txt").read_text(encoding="utf-8").splitlines()]
+    return {"source": "map/supply_nodes.txt", "provinces": sorted({int(r[1]) for r in rows if len(r) >= 2})}
+
+
+def supply_hubs() -> frozenset:
+    """Provinces with a supply hub."""
+    global _hubs
+    if _hubs is None:
+        try:
+            _hubs = frozenset(json.loads(SUPPLY_TABLE.read_text(encoding="utf-8"))["provinces"])
+        except (OSError, ValueError, KeyError):
+            _hubs = frozenset()
+    return _hubs
+
+
 def table() -> dict:
     global _cache
     if _cache is None:
@@ -126,3 +147,7 @@ if __name__ == "__main__":
         data = build()
         TABLE.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
         print("provinces", len(data["provinces"]), "->", TABLE)
+    if sys.argv[1:] in (["build"], ["build-supply"]):
+        data = build_supply()
+        SUPPLY_TABLE.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
+        print("supply hubs", len(data["provinces"]), "->", SUPPLY_TABLE)

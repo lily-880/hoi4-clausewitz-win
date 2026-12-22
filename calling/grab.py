@@ -12,7 +12,9 @@ Generic: only the enemies our offensive sections face, only provinces with victo
 division per city, a home province's only division goes only if no enemy division stands next to
 that province or a division of a neighbouring province holding two or more steps in for it, and a
 city still not ours GIVE_UP_H after the first try is left to the battle plan
-until a week after that try."""
+until a week after that try. When every division next to the city is in battle, one that attacks a
+province worth fewer victory points breaks off (rules run 4, 1939-09-06 .. 09-10: the only division
+next to an empty city attacked a province worth nothing, the city stayed the enemy's)."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -82,9 +84,12 @@ def grab_orders(doc: dict, state: dict, busy: set, world=None) -> list[dict]:
             seen[pid] = seen.get(pid, 0) + n
     battle_at = {c.get("province_id") for c in w.get("combats") or []}
     fighting: set = set()
+    attacks: dict[int, int] = {}  # division -> the victory points of the province it attacks
     for c in w.get("combats") or []:
         fighting.update(c.get("attacker_unit_ids") or [])
         fighting.update(c.get("defender_unit_ids") or [])
+        attacks.update({u: vp.get(c.get("province_id"), 0) for u in c.get("attacker_unit_ids") or []})
+    defending = {u for c in w.get("combats") or [] for u in c.get("defender_unit_ids") or []}
     home = {p["province_id"] for p in w.get("provinces") or []
             if (p.get("owner") or {}).get("index") == me}
     by_prov: dict[int, list[dict]] = {}
@@ -123,9 +128,11 @@ def grab_orders(doc: dict, state: dict, busy: set, world=None) -> list[dict]:
                     continue
             for u in here:
                 uid = u["unit_id"]
-                if uid in busy or uid in fighting or (u.get("organization") or 0) < MIN_ORG:
+                if uid in busy or (u.get("organization") or 0) < MIN_ORG:
                     continue
-                key = (len(here), u.get("organization") or 0)
+                if uid in fighting and (uid in defending or attacks.get(uid, 0) >= vp[p]):
+                    continue
+                key = (uid not in fighting, len(here), u.get("organization") or 0)
                 if pick is None or key > pick[0]:
                     pick = (key, uid, q, filler)
         if pick is None:

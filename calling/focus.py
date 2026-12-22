@@ -37,9 +37,11 @@ one tired defender and would have ended the war. The defence keeps HOLD division
 Forts, supply, air support and the like show in what a battle really took since the last beat:
 the measured pace corrects the estimate for that province.
 
-Near the end only a few points are missing and not every city is needed: the cities that make them
-up soonest count more (hybrid run 1 stood at 94.9 % for a week next to a city worth 4.3 points and
-two worth 0.9). The commander may name a main effort (state["main_effort"]): that city counts more.
+Near the end only some points are missing and not every city is needed: the cities that make them
+up soonest count more, the slowest of them most, because it decides the day of surrender (hybrid run
+1 stood at 94.9 % for a week next to a city worth 4.3 points and two worth 0.9; in rules run 4 a city
+with one defender and another without any had one division of ours next to them for five days and
+nobody was sent). The commander may name a main effort (state["main_effort"]): that city counts more.
 
 This is the player's own advice in numbers: "attack where the enemy has no divisions or few of
 them, with everything near, and make the breach wider".
@@ -97,8 +99,8 @@ MAX_ORDERS = 36               # orders per beat, all targets together
 MAX_MOVES = 10                # of these at most this many moves from the second row
 LONG_MARCH = 4                # a division with this many provinces still to go is left to its march
 PACE_LIMITS = (0.3, 2.0)      # how far the measured pace may correct the estimate
-ENDGAME_PCT = 15.0            # this close to surrender, the cities that complete it soonest ...
-FINISH = 3.0                  # ... count this much more
+ENDGAME_PCT = 40.0            # this close to surrender, the cities that complete it soonest ...
+FINISH = (2.0, 3.0)           # ... count this much more: the quick ones .. the one that takes longest
 MAIN_EFFORT = 2.0             # so does the city the commander chose as main effort
 DAYS_PER_HOP = 3.0            # our advance: days per province on the way to a city not next to us
 DAYS_CITY = 5.0               # a city whose defence we cannot judge yet
@@ -112,18 +114,19 @@ def power(u: dict) -> float:
         (0.85 if (u.get("organization") or 0) < 55 else 1.0)
 
 
-def value_of(pid: int, cities: list[tuple[int, float]], pocket: set[int], seen: dict | None = None) -> float:
+def value_of(pid: int, cities: list[tuple], pocket: set[int], seen: dict | None = None) -> float:
     """Surrender points in reach of this province: its own and, fading with distance, those of
-    the enemy cities behind it; for a pocket the divisions in it."""
+    the enemy cities behind it; for a pocket the divisions in it. `cities`: (province, points) or
+    (province, points, points for a province on the way to it: see _Field._values)."""
     v = BASE_VALUE + (POCKET_VALUE * max(1, (seen or {}).get(pid, 0)) if pid in pocket else 0.0)
     a = mg.xy(pid)
-    for city, gain in cities:
+    for city, gain, *way in cities:
         if city == pid:
             v += gain
             continue
         b = mg.xy(city)
         if a and b:
-            v += gain * math.exp(-math.hypot(a[0] - b[0], a[1] - b[1]) / REACH)
+            v += (way[0] if way else gain) * math.exp(-math.hypot(a[0] - b[0], a[1] - b[1]) / REACH)
     return v
 
 
@@ -399,9 +402,11 @@ class _Field:
         for tag in self.enemies:
             need = 100.0 - float((surrender.get(tag) or {}).get("progress_pct") or 0.0)
             if 0 < need <= ENDGAME_PCT:
-                self.finish |= finishing_cities(need, [(pid, gain, self.city_days(pid, hops))
-                                                       for pid, gain, hops, t in self.cities if t == tag])
-        weight.update({pid: FINISH for pid in self.finish})
+                days = {pid: self.city_days(pid, hops) for pid, _, hops, t in self.cities if t == tag}
+                last = finishing_cities(need, [(pid, gain, days[pid]) for pid, gain, _, t in self.cities if t == tag])
+                slowest = max([days[pid] for pid in last] + [1.0])
+                weight.update({pid: FINISH[0] + (FINISH[1] - FINISH[0]) * days[pid] / slowest for pid in last})
+                self.finish |= last
         effort = main_effort(state, self.now)
         if effort is not None:
             weight[effort] = max(MAIN_EFFORT, weight.get(effort, 1.0))
@@ -441,7 +446,11 @@ class _Field:
         self.closing = {p for r in rows for p in r["cut"] if p not in land}
 
     def _values(self, weight: dict[int, float]) -> None:
-        cities = [(pid, gain * weight.get(pid, 1.0)) for pid, gain, _, _ in self.cities]
+        # one more way to a city is worth less, the more directions we have it from already: the combat
+        # width grows by the same step each time
+        cities = [(pid, gain * weight.get(pid, 1.0),
+                   gain * weight.get(pid, 1.0) / (1 + (len(self.battles[pid].wet) if pid in self.battles else 0)))
+                  for pid, gain, _, _ in self.cities]
         for p, b in self.battles.items():
             b.value = value_of(p, cities, self.pocket, self.seen) + b.trap
         # whatever the province is worth: with this long to go the divisions do more elsewhere (rules
@@ -624,12 +633,13 @@ class _Field:
         return walkers, latest, more
 
     def city_days(self, pid: int, hops: int) -> float:
-        """Days to take a city: with everything near when it is next to us, else the way there and
-        a siege of ordinary length."""
+        """Days to take a city: when it is next to us with everything near or with those that can be
+        called there, else the way there and a siege of ordinary length."""
         b = self.battles.get(pid)
         if b is None:
             return DAYS_PER_HOP * max(0, hops - 1) + DAYS_CITY
-        return min(self.reinforce(b)[3], b.days())
+        return min(self.reinforce(b)[3], b.days(),
+                   self.delay(b) + (b.org / (PACE * b.pace * FORCE) if b.d else DAYS_IN))
 
 
 def outlook(doc: dict, state: dict, world=None, exclude=()) -> list[dict]:
