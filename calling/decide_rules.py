@@ -112,6 +112,7 @@ def decide(input_doc: dict, hook=None, log_dir: Path = LOG_DIR, tag: str = "è§„å
     raw = list(raw) + more
     raw += grab.grab_orders(input_doc, res["state"], busy, world)
     more, focus_report = focus.focus_orders(input_doc, res["state"], busy, world, exclude=defensive)
+    more += home.sorties(input_doc, res["state"], busy, world, raw + more)
     raw += more
     doctrine.save_state(res["state"])
     input_doc["_plan_orders"] = {"orders": res["plan_orders"], "view": pview}

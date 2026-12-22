@@ -256,6 +256,7 @@ def unit_orders(doc: dict, state: dict, world, now: datetime | None, pview: dict
         report += rep
     rows += grab.grab_orders(doc, state, busy, world)  # empty enemy cities next to us
     more, focus_report = focus.focus_orders(doc, state, busy, world, exclude=defensive)
+    more += home.sorties(doc, state, busy, world, rows + more)
     return rows + more, plan, {"assault_report": report, "focus": focus_report, "home": home_report}
 
 

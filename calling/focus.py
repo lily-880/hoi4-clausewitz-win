@@ -412,12 +412,13 @@ class _Field:
         # who may be sent: idle ones; then the surplus of overcrowded battles, those in hopeless ones
         guarded = {p["prov"] for s in cv.border_sections(doc) if s["role"] == "home_defense" for p in s["provinces"]}
         barred = set(exclude) | walking | {u for us in heading.values() for u in us}
+        posted = set((state.get("guards") or {}).get("free") or [])  # guards: they may attack from where they stand
         for r in (doc.get("feedback") or {}).get("last_orders") or []:
             if not r.get("accepted"):  # the game would not take its last order: leave it for a beat
                 barred.update(r.get("subject_ids") or [])
         for uid, u in units.items():
             q = u.get("province_id")
-            if q is None or q in held or q in guarded or uid in busy or uid in barred:
+            if q is None or q in held or q in guarded or (uid in busy and uid not in posted) or uid in barred:
                 continue
             org = u.get("organization") or 0
             if org < MIN_ORG_WALK or len((u.get("order") or {}).get("path_province_ids") or []) >= LONG_MARCH:
@@ -425,6 +426,7 @@ class _Field:
             self.rows_at.setdefault(q, []).append({
                 "id": uid, "q": q, "from": self.attacking.get(uid), "org": org, "pinned": uid in pinned,
                 "tired": org < MIN_ORG,  # only good for walking into empty ground
+                "guard": uid in posted,
                 "fast": cv.unit_kind(u) in ("armor", "motorized"), "speed": home.march_speed(u), "power": power(u)})
         for rows in self.rows_at.values():
             rows.sort(key=lambda r: (r["from"] is not None, r["pinned"], -r["power"], -r["org"]))
@@ -579,14 +581,16 @@ class _Field:
 
     def must_stay(self, q: int, target: int) -> int:
         """Divisions that have to stay in our province q: its defence, a pocket it closes, one when an
-        enemy stack other than the target's could walk into it. A home province always keeps that one;
-        elsewhere an attack on a defended province leaves nobody out of q before it is won (rules run 5,
-        1939-08-27: the only division next to the capital stood idle there for its sake)."""
+        enemy stack other than the target's could walk into it. An attack on a defended province leaves
+        nobody out of q before it is won (rules run 5, 1939-08-27: the only division next to the capital
+        stood idle there for its sake). A home province always keeps the one (home.py calls it back)."""
         n = max(self.hold.get(q, 0), HOLD_MIN if q in self.closing else 0)
+        b = self.battles.get(target)
+        if b is not None and b.d > 0:
+            return n
         if q in self.home:
             return max(n, int(any(x != target and self.seen.get(x) for x in mg.land_neighbours(q) if x in self.held)))
-        b = self.battles.get(target)
-        if n or (b is not None and b.d > 0) or self.need.get(self.held.get(target), 100.0) <= LAST_PUSH:
+        if n or self.need.get(self.held.get(target), 100.0) <= LAST_PUSH:
             return n
         return int(any(x != target and self.threatens(x) for x in mg.land_neighbours(q) if x in self.held))
 
@@ -624,9 +628,9 @@ class _Field:
         b, tried = self.battles[target], set()
         gain = b.gain_from(q)
         for r in self.rows_at.get(q) or []:
-            if r["id"] in self.busy or r["id"] in taken or r["from"] == target or r["from"] in tried:
+            if (r["id"] in self.busy and not r["guard"]) or r["id"] in taken or r["from"] == target or r["from"] in tried:
                 continue
-            if r["tired"] and b.d > 0:
+            if (r["tired"] and b.d > 0) or (r["guard"] and b.d <= 0):
                 continue
             if self.may_leave(r, gain, taken):
                 return r
@@ -706,7 +710,7 @@ class _Field:
         for r, ways in sorted(self.callable(b).values(), key=order):
             if len(walkers) >= moves or (b.d <= 0 and b.count() >= b.want):
                 break
-            if r["q"] in b.wet or r["id"] in self.busy or r["id"] in taken:
+            if r["q"] in b.wet or r["id"] in self.busy or r["id"] in taken or r["guard"]:
                 continue
             front = any(n in self.held for n in mg.land_neighbours(r["q"]))  # else nobody has to stay
             if left.get(r["q"], 0) <= max(int(front), self.must_stay(r["q"], b.pid)):
@@ -803,6 +807,7 @@ def focus_orders(doc: dict, state: dict, busy: set, world=None, exclude=()) -> t
         what = "没有守军" if not b.d else f"守军 {b.d} 个师"
         for r, x in ([(r, None) for r in chosen] + walkers)[:MAX_ORDERS - len(out)]:
             busy.add(r["id"])
+            r["guard"] = False  # it has its order
             present[r["q"]] -= 1
             if r["from"] is not None and r["from"] in battles:
                 battles[r["from"]].at[r["q"]] -= 1

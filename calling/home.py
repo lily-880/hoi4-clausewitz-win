@@ -12,7 +12,9 @@ anybody at home.
   orders()   * guards: a home province an enemy division could walk into gets one division of its own, the
                nearest that is missed least elsewhere. The guards form an army without a battle plan (a division
                in an army with a plan is taken along by it within the day; one in an army without stays
-               where it was sent: tried in the game, 2026-12-22).
+               where it was sent: tried in the game, 2026-12-22). A guard need not be idle: an attack is fought
+               from the province it stands in, holds the enemy where he is, and the walk into the province won
+               takes a day, time enough to call it back. focus_orders uses them that way, sorties() the rest.
              * lost ground is attacked by those next to it; when they are too few, others are called, from
                days away if need be. So are they to a guard that is attacked by more than it can hold.
              A march gets its whole way over our own ground (`way`): the route the game finds by itself takes
@@ -40,6 +42,8 @@ RELIEF_H = 120.0      # hours' march divisions are called from to lost or attack
 RELIEF_MAX = 6        # divisions sent against one lost province at most: 2 for each defender and one more
 RELIEF_BEAT = 8       # divisions called per beat for it, all provinces together
 HOLD = 1.5            # divisions a home province under attack needs for every attacker
+ARRIVE_H = 20.0       # a division this close to a province holds it: nobody can walk in faster
+SORTIE_MAX = 2        # a guard attacks a stack of so many divisions at most, or one that others attack too
 MIN_ORG = 45          # organisation of a division called to attack
 MIN_ORG_NEXT = 30     # ... of one that stands next to it already; into an empty province: 15
 MIN_ORG_WALK = 15
@@ -58,6 +62,12 @@ def march_speed(u: dict) -> float:
 
 def _route(u: dict) -> list[int]:
     return (u.get("order") or {}).get("path_province_ids") or []
+
+
+def _hours(u: dict, way: list[int]) -> float:
+    """Hours a division needs for this way."""
+    steps = zip([u["province_id"], *way], way)
+    return sum(mg.dist(a, b) or 15.0 for a, b in steps) / march_speed(u)
 
 
 # ------------------------------------------------------------------ what is lost, what is in danger
@@ -211,6 +221,15 @@ def orders(doc: dict, state: dict, busy: set, world=None, exclude=(), pview: dic
     def org(uid: int) -> float:
         return g.units[uid].get("organization") or 0
 
+    def fights_from_here(u: dict) -> bool:
+        """Its next step is into a province with enemy divisions: it stands where it is until they are beaten."""
+        return bool(g.seen.get((_route(u) or [None])[0]))
+
+    def stays(uid: int) -> bool:
+        """Will it still be where it is tomorrow?"""
+        u = g.units[uid]
+        return uid not in leaving and (not _route(u) or uid in g.defending or fights_from_here(u))
+
     def send(uid: int, to: int, why: str) -> bool:
         """Let it be in `to` (our province or a lost one). False: no way leads there."""
         u = g.units[uid]
@@ -219,9 +238,7 @@ def orders(doc: dict, state: dict, busy: set, world=None, exclude=(), pview: dic
             return False
         busy.add(uid)
         if u["province_id"] == to:
-            # one that attacks the only stack next to its province may go on: when it wins, nobody is left
-            # there who could walk in
-            if _route(u) and not (uid in g.attacking and g.stacks(to) <= {g.attacking[uid]}):
+            if _route(u) and not (fights_from_here(u) and org(uid) >= MIN_ORG_NEXT):
                 out.append({"type": "cancel", "unit_id": uid, "reason": why})
         else:
             leaving.add(uid)
@@ -287,18 +304,18 @@ def orders(doc: dict, state: dict, busy: set, world=None, exclude=(), pview: dic
     for uid, (q, needed) in list(at.items()):
         if int(uid) not in g.units or not g.mine(q):
             at.pop(uid)
+        elif any(stays(u) and org(u) >= MIN_ORG_WALK for u in g.at.get(q, []) if str(u) not in at) and int(uid) not in g.defending:
+            at.pop(uid)  # others stand there
         elif any(danger.get(q, ())):
             at[uid] = [q, stamp]
         elif doctrine._hours_between(needed, g.now) > KEEP_H and int(uid) not in g.defending:
             at.pop(uid)
 
-    def stays(uid: int) -> bool:
-        """Will it still be where it is tomorrow? An attack is fought from there until it is won."""
-        way = _route(g.units[uid])
-        return uid not in leaving and (not way or uid in g.attacking or uid in g.defending or bool(g.seen.get(way[-1])))
+    near = [(u, _route(x)) for u, x in g.units.items() if _route(x) and u not in leaving]
+    arriving = {w[-1] for u, w in near if all(g.mine(p) for p in w) and _hours(g.units[u], w) <= ARRIVE_H}
 
     def stands(q: int) -> bool:
-        return any(row[0] == q for row in at.values()) or any(stays(u) for u in g.at.get(q, []))
+        return q in arriving or any(row[0] == q for row in at.values()) or any(stays(u) for u in g.at.get(q, []))
 
     open_ = [q for q, d in danger.items() if any(d) and not stands(q)]
     open_.sort(key=lambda q: (danger[q][0] == 0, -home["worth"].get(q, 0), -danger[q][0], -danger[q][1], q))
@@ -328,10 +345,39 @@ def orders(doc: dict, state: dict, busy: set, world=None, exclude=(), pview: dic
         if not send(int(uid), q, f"规则：守备本土省份 {q}（旁边有敌军）"):
             at.pop(uid)  # cut off from there
 
+    told = {r["unit_id"] for r in out}
+    # guards on their posts without an order: they may attack from there (focus.py, sorties)
+    st["free"] = [int(u) for u, (q, _) in at.items() if g.units[int(u)]["province_id"] == q and int(u) not in told
+                  and not _route(g.units[int(u)]) and int(u) not in g.defending and org(int(u)) >= MIN_ORG]
+
     plan = _army(doc, state, members, army_of, pview or {}, planned or [])
     report = {"lost": lost(doc), "danger": {q: list(d) for q, d in danger.items() if any(d)}, "open": open_, "without": without,
               "guards": {int(u): q for u, (q, _) in at.items()}, "relief": {int(u): r for u, r in relief.items()}, "army": st.get("army")}
     return out, plan, report
+
+
+def sorties(doc: dict, state: dict, busy: set, world=None, given=()) -> list[dict]:
+    """Attacks of the guards nobody else has work for (`given`: the rows of this beat): on the weakest stack
+    next to their province, first on one that is not attacked yet. It is held where it is and wears out."""
+    st = state.get("guards") or {}
+    told = {r["unit_id"] for r in given}
+    free = [u for u in st.get("free") or [] if u not in told]
+    if not free:
+        return []
+    g = _Ground(doc, world, doc.get("_home") or survey(doc, world))
+    river = {p["province_id"]: p.get("has_river_crossing") or {} for p in (doc.get("world") or {}).get("provinces") or []}
+    attacked = Counter(g.attacking.values()) + Counter(r["target"] for r in given if r["type"] == "attack")
+    out = []
+    for uid in sorted(free, key=lambda u: -(g.units[u].get("organization") or 0)):
+        q = g.units[uid]["province_id"]
+        rows = [(attacked[x] > 0, g.seen[x], bool((river.get(q) or {}).get(str(x))), x) for x in g.stacks(q)
+                if g.seen[x] <= SORTIE_MAX or attacked[x]]
+        if rows:
+            x = min(rows)[-1]
+            attacked[x] += 1
+            busy.add(uid)
+            out.append({"type": "attack", "unit_id": uid, "target": x, "reason": f"规则：守备师就地进攻 {x}，牵制旁边的敌军"})
+    return out
 
 
 def _army(doc: dict, state: dict, members: set, army_of: dict, pview: dict, planned: list) -> list[dict]:

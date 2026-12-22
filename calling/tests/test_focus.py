@@ -129,11 +129,28 @@ class FocusTest(unittest.TestCase):
         # defended: those who attack it stand in q until it is won
         rows, _ = self.run_focus(stand(fresh(), {q: 3}), self.only(TARGET))
         self.assertEqual(len(rows), 3)
-        # a province of our own country keeps one in any case
-        doc = stand(fresh(), {q: 3})
-        doc["_home"] = {"lost": {}, "border": [q], "ground": {}, "worth": {}}
-        rows, _ = self.run_focus(doc, self.only(TARGET))
-        self.assertEqual(len(rows), 2)
+        # a province of our own country keeps one near the end as well, unlike the others
+        for home_ground, n in ((True, 1), (False, 2)):
+            doc = stand(fresh(), {q: 2})
+            doc["_ext"]["surrender"] = {"POL": {"progress_pct": 100.0 - focus.LAST_PUSH}}
+            if home_ground:
+                doc["_home"] = {"lost": {}, "border": [q], "ground": {}, "worth": {}}
+            rows, _ = self.run_focus(doc, self.only(TARGET, n=0))
+            self.assertEqual(len(rows), n)
+
+    def test_a_guard_attacks_from_its_post_but_does_not_leave_it(self):
+        q = next(q for q in ring(TARGET) if dry(q, TARGET))
+        doc = stand(fresh(), {q: 4})
+        post = doc["world"]["own_units"][0]["unit_id"]
+        state = lambda: {"guards": {"free": [post]}}
+        busy = {post}  # as home.py leaves it
+        rows, _ = focus.focus_orders(copy.deepcopy(doc), state(), busy, FakeLive(self.only(TARGET)))
+        self.assertIn(post, [r["unit_id"] for r in rows])
+        rows, _ = focus.focus_orders(copy.deepcopy(doc), state(), {post}, FakeLive(self.only(TARGET, n=0)))
+        self.assertTrue(rows)
+        self.assertNotIn(post, [r["unit_id"] for r in rows])
+        rows, _ = focus.focus_orders(copy.deepcopy(doc), {}, {post}, FakeLive(self.only(TARGET)))
+        self.assertNotIn(post, [r["unit_id"] for r in rows])  # busy with something else
 
     def test_an_attack_that_would_take_too_long_is_not_reinforced(self):
         q = next(q for q in ring(TARGET) if dry(q, TARGET))

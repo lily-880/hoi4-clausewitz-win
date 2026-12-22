@@ -159,16 +159,55 @@ class GuardTest(unittest.TestCase):
         rep = self.run_home(later(units([(1, DOOR), (2, FAR)]), 48), World(), state)[2]
         self.assertEqual(rep["guards"], {})
 
-    def test_a_guard_attacks_on_only_when_nobody_else_could_walk_in(self):
+    def test_a_guard_attacks_from_its_post_and_is_called_back_when_it_has_won(self):
         two = next((q, a, b) for q in sorted(BORDER) if q not in DEFENDED for a in mg.land_neighbours(q) if a in LAND
                    for b in mg.land_neighbours(q) if b in LAND and b != a)
         q, a, b = two
-        for stacks, types in (({a: 1}, []), ({a: 1, b: 1}, ["cancel"])):
-            doc = units([(1, q, 70.0, [a])], foes=[a, b])
-            doc["world"]["combats"] = [{"province_id": a, "attacker_unit_ids": [1], "defender_unit_ids": [900]}]
+        for stacks, org, types in (({a: 1, b: 1}, 70.0, []), ({b: 1}, 70.0, ["cancel"]), ({a: 1, b: 1}, 20.0, ["cancel"])):
+            doc = units([(1, q, org, [a])], foes=[a, b])
+            if stacks.get(a):
+                doc["world"]["combats"] = [{"province_id": a, "attacker_unit_ids": [1], "defender_unit_ids": [900]}]
             state = {"guards": {"at": {"1": [q, START.isoformat()]}}}
             rows = self.run_home(doc, World(stacks), state)[0]
             self.assertEqual([r["type"] for r in rows if r["unit_id"] == 1], types)
+
+    def test_a_guard_is_free_when_others_stand_there(self):
+        state = {"guards": {"at": {"1": [DOOR, START.isoformat()]}}}
+        rep = self.run_home(units([(1, DOOR), (2, DOOR)], foes=[FOE]), World({FOE: 1}), copy.deepcopy(state))[2]
+        self.assertEqual(rep["guards"], {})
+        rep = self.run_home(units([(1, DOOR), (2, DOOR, 70.0, [BACK])], foes=[FOE]), World({FOE: 1}), copy.deepcopy(state))[2]
+        self.assertEqual(rep["guards"], {1: DOOR})
+
+    def test_no_guard_where_a_division_is_about_to_arrive(self):
+        doc = units([(1, BACK, 70.0, [DOOR]), (2, FAR)], foes=[FOE])
+        for u in doc["world"]["own_units"]:  # as if it were nearly there
+            u["order"] = u["order"] if u["unit_id"] == 1 else None
+        slow = home._hours(next(u for u in doc["world"]["own_units"] if u["unit_id"] == 1), [DOOR])
+        keep = home.ARRIVE_H
+        try:
+            home.ARRIVE_H = slow + 1
+            self.assertEqual(self.run_home(doc, World({FOE: 1}))[2]["open"], [])
+            home.ARRIVE_H = slow - 1
+            self.assertEqual(self.run_home(doc, World({FOE: 1}))[2]["open"], [DOOR])
+        finally:
+            home.ARRIVE_H = keep
+
+    def test_guards_without_work_attack_the_weakest_stack_next_to_them(self):
+        near = [x for x in mg.land_neighbours(DOOR) if x in LAND]
+        def attacks(stacks, org=70.0, given=(), combats=()):
+            doc = units([(1, DOOR, org)], foes=list(stacks))
+            doc["world"]["combats"] = list(combats)
+            w, state, busy = World(stacks), {"guards": {"at": {"1": [DOOR, START.isoformat()]}}}, set()
+            rows = self.run_home(doc, w, state, busy=busy)[0]
+            return [(r["unit_id"], r["target"]) for r in home.sorties(doc, state, busy, w, [*rows, *given]) if r["unit_id"] == 1]
+        self.assertEqual(attacks({FOE: 1}), [(1, FOE)])
+        self.assertEqual(attacks({FOE: home.SORTIE_MAX + 1}), [])                      # too many for one
+        self.assertEqual(attacks({FOE: 1}, org=home.MIN_ORG - 5), [])                  # it rests
+        self.assertEqual(attacks({FOE: 1}, given=[{"type": "attack", "unit_id": 1, "target": 9}]), [])  # it has work
+        if len(near) > 1:
+            other = next(x for x in near if x != FOE)
+            fight = [{"province_id": FOE, "attacker_unit_ids": [100], "defender_unit_ids": [900]}]
+            self.assertEqual(attacks({FOE: 1, other: 2}, combats=fight), [(1, other)])  # the one nobody holds yet
 
     def test_focus_leaves_the_guard_and_may_take_the_others(self):
         doc = units([(i, DOOR) for i in range(1, 6)])
