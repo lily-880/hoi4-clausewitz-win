@@ -8,6 +8,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from datetime import timedelta
 from pathlib import Path
 
@@ -98,6 +99,7 @@ class Hybrid(unittest.TestCase):
 
         def ask(situation, questions):
             self.calls.append(questions)
+            self.situation = situation
             return {"reply": answer(questions) if callable(answer) else answer}
         rec = dh.decide_core(doc, pview, FakeWorld(doc), {}, state, ask)
         return doc, state, rec
@@ -121,6 +123,12 @@ class Hybrid(unittest.TestCase):
         self.assertEqual(rec["plan_orders"], rules["plan_orders"])
         self.assertEqual(rec["assault_report"], [])  # no assault: only the model orders one
         self.assertTrue(all(r["reason"].startswith("规则：") for r in rec["unit_rows"]))
+
+    def test_the_players_instructions_go_with_the_questions(self):
+        with mock.patch.dict(dh.ev.cv.SCENARIO, {"instructions": "先守住边境"}):
+            self.run_beat("mid_0911", None)
+        self.assertEqual(self.situation["player_instructions"], "先守住边境")
+        self.assertIn("player_instructions", dh.PROMPT_FILE.read_text(encoding="utf-8"))
 
     def test_bad_option_falls_back(self):
         _, _, rec = self.run_beat("mid_0911", lambda qs: {"choices": [{"event_id": qs[0]["id"], "option": 99}]})

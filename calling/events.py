@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
+import commander_view as cv
 import doctrine
 import focus
 import grab
@@ -289,6 +290,7 @@ def situation(doc: dict, pview: dict, state: dict, world=None) -> dict:
     table = doctrine.formation_table(doc, pview, state)
     gt = (doc.get("meta") or {}).get("game_time") or {}
     out = {"date": f"{gt.get('year')}-{gt.get('month', 0):02d}-{gt.get('day', 0):02d} {gt.get('hour')}h",
+           "player_instructions": cv.SCENARIO.get("instructions"),
            "surrender": {t: {"progress_pct": r.get("progress_pct"), "units_still_needed": r.get("units_still_needed")}
                          for t, r in ((doc.get("_ext") or {}).get("surrender") or {}).items()
                          if t in doctrine.attack_targets(doc)},

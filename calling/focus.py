@@ -120,6 +120,9 @@ PACE_LIMITS = (0.3, 2.0)      # how far the measured pace may correct the estima
 LAST_PUSH = 12.0              # this close to surrender nobody stays behind to guard ground we took
 ENDGAME_PCT = 40.0            # this close to surrender, the cities that complete it soonest ...
 FINISH = (2.0, 3.0)           # ... count this much more: the quick ones .. the one that takes longest
+PUSH_MOST = 10.0              # ... and within LAST_PUSH more and more, up to this: the surrender frees the whole army
+                              # (hybrid run 2, 1939-09-08..11: 1.6 points missing, three cities of 0.9 points with one
+                              # worn division each next to us, and the divisions there attacked other provinces)
 MAIN_EFFORT = 2.0             # so does the city the commander chose as main effort
 DAYS_PER_HOP = 3.0            # our advance: days per province on the way to a city not next to us
 DAYS_CITY = 5.0               # a city whose defence we cannot judge yet
@@ -453,7 +456,8 @@ class _Field:
                 days = {pid: self.city_days(pid, hops) for pid, _, hops, t in self.cities if t == tag}
                 last = finishing_cities(need, [(pid, gain, days[pid]) for pid, gain, _, t in self.cities if t == tag])
                 slowest = max([days[pid] for pid in last] + [1.0])
-                weight.update({pid: FINISH[0] + (FINISH[1] - FINISH[0]) * days[pid] / slowest for pid in last})
+                push = min(PUSH_MOST, max(1.0, LAST_PUSH / need))
+                weight.update({pid: push * (FINISH[0] + (FINISH[1] - FINISH[0]) * days[pid] / slowest) for pid in last})
                 self.finish |= last
         effort = main_effort(state, self.now)
         if effort is not None:

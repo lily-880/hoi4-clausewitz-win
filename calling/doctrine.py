@@ -60,7 +60,10 @@ def game_time(doc: dict) -> datetime | None:
 
 
 def load_state(doc: dict) -> dict:
+    """What the commander remembers of this run. An earlier date, another country or another campaign than
+    last time is a new run (a later save of another war would inherit leaders and targets of the last one)."""
     now = game_time(doc)
+    campaign = [((doc.get("meta") or {}).get("player_country") or {}).get("tag"), cv.SCENARIO.get("name")]
     try:
         st = json.loads(STATE_FILE.read_text(encoding="utf-8"))
         last = datetime.fromisoformat(st["last"])
@@ -69,10 +72,13 @@ def load_state(doc: dict) -> dict:
         # and stopped, 2026-12-18: that run's records leaked into the next one)
         if now is not None and (now < last or (start is not None and now <= start)):
             raise ValueError("an earlier save was loaded: new run")
+        if (st.get("campaign") or campaign) != campaign:
+            raise ValueError("another country or campaign: new run")
     except (OSError, ValueError, KeyError, TypeError):
         st = {"start": now.isoformat() if now else None, "by_leader": {}, "targets": {}, "events": [],
               "new_run": True}
     st["last"] = now.isoformat() if now else st.get("last")
+    st["campaign"] = campaign
     return st
 
 
@@ -801,7 +807,7 @@ def _air(doc: dict, pview: dict, table: dict, state: dict) -> list[dict]:
 
 def _new_armies(doc, pview, table, world, state, notes) -> list[dict]:
     """Free divisions (new from production, or left over) form a new army that attacks next to
-    where they stand, towards the main target; home-defense shortfalls are filled first."""
+    where they stand, towards the main target of the enemy there; home-defense shortfalls are filled first."""
     free = staff.free_division_ids(doc, pview)
     if len(free) < NEW_ARMY_MIN:
         return []
@@ -812,16 +818,23 @@ def _new_armies(doc, pview, table, world, state, notes) -> list[dict]:
     guard = {p["prov"] for s in cv.border_sections(doc) if s["role"] == "home_defense"
              for p in s["provinces"] if p["prov"] in (s.get("short_provinces") or [])}
     units = staff.own_divisions(doc)
-    ids = [i for i in free if (units.get(i) or {}).get("province_id") not in guard][:staff.ARMY_MAX]
+    targets = attack_targets(doc)
+    front = [s for s in secs if s["role"] == "offensive" and s["enemy"] in targets]
+    if not front:
+        return []
+    near: dict[str, list[int]] = {}
+    for i in free:
+        p = (units.get(i) or {}).get("province_id")
+        if p not in guard:
+            near.setdefault(min(front, key=lambda s: staff.distance_to(s, p))["enemy"], []).append(i)
+    enemy = max(near, key=lambda e: (len(near[e]), -targets.index(e)), default=None)
+    ids = near.get(enemy, [])[:staff.ARMY_MAX]
     if len(ids) < NEW_ARMY_MIN:
         return []
     scores = staff.leader_scores(doc)
     generals = [l["leader_id"] for l in pview.get("unassigned_leaders", []) if l.get("rank") == "general"
                 and l["leader_id"] in scores]
     leader = max(generals, key=lambda i: scores[i]["attack"]) if generals else None
-    enemy = (attack_targets(doc) or [None])[0]
-    if enemy is None:
-        return []
     ref = f"N{len(state.get('events', []))}"
     orders = [{"type": "create_army", "ref": ref, "unit_ids": ids, "leader_id": leader,
                "reason": f"规则：{len(ids)} 个不属于任何集团军的师编成新集团军投入进攻"},

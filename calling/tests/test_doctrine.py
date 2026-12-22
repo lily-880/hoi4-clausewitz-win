@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "calling"), str(ROOT / "scripts")]
@@ -21,6 +23,37 @@ class GameTimeTest(unittest.TestCase):
         self.assertEqual(at(31, 24), datetime(1939, 9, 1))
         self.assertEqual(at(31, 23), datetime(1939, 8, 31, 23))
         self.assertIsNone(doctrine.game_time({}))
+
+
+class RunStateTest(unittest.TestCase):
+    """What is remembered belongs to one run of one campaign."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        p = mock.patch.object(doctrine, "STATE_FILE", Path(d.name) / "state.json")
+        p.start()
+        self.addCleanup(p.stop)
+
+    def beat(self, tag, day, campaign="war one"):
+        doc = {"meta": {"player_country": {"tag": tag}, "game_time": {"year": 1939, "month": 9, "day": day, "hour": 12}}}
+        with mock.patch.dict(doctrine.cv.SCENARIO, {"name": campaign}):
+            st = doctrine.load_state(doc)
+            new = bool(st.get("new_run"))
+            st["by_leader"]["7"] = {"role": "offensive"}
+            doctrine.save_state(st)
+        return new
+
+    def test_a_later_save_of_the_same_war_goes_on(self):
+        self.assertEqual([self.beat("AAA", 1), self.beat("AAA", 2), self.beat("AAA", 9)], [True, False, False])
+
+    def test_an_earlier_date_another_country_or_another_campaign_begins_anew(self):
+        self.beat("AAA", 5)
+        self.assertTrue(self.beat("AAA", 4))
+        self.beat("AAA", 5)
+        self.assertTrue(self.beat("BBB", 9))
+        self.assertTrue(self.beat("BBB", 10, "war two"))
+        self.assertFalse(self.beat("BBB", 11, "war two"))
 
 
 class TraitsTest(unittest.TestCase):
@@ -59,6 +92,20 @@ class TraitsTest(unittest.TestCase):
         self.assertEqual(doctrine._traits(doc, self.pview, self.table, {}), [])
         doc["world"]["combats"] = [{"province_id": 1, "attacker_unit_ids": [900], "defender_unit_ids": [6]}]
         self.assertEqual([o["trait"] for o in doctrine._traits(doc, self.pview, self.table, {})], [first])
+
+
+class NewArmyTest(unittest.TestCase):
+    """Five free divisions stand at the border with BBB, two at that with AAA."""
+
+    def test_free_divisions_attack_the_enemy_next_to_them(self):
+        secs = [{"key": f"{t}/1", "enemy": t, "role": "offensive", "provinces": [p]} for t, p in (("AAA", 1), ("BBB", 9))]
+        doc = {"world": {"own_units": [{"unit_id": i, "province_id": 9 if i < 5 else 1} for i in range(7)]}}
+        with mock.patch.object(staff, "sections", return_value=secs), \
+                mock.patch.object(staff, "distance_to", side_effect=lambda s, p: abs(s["provinces"][0] - p)), \
+                mock.patch.object(doctrine, "attack_targets", return_value=["AAA", "BBB"]), \
+                mock.patch.object(doctrine.cv, "border_sections", return_value=[]):
+            made = doctrine._new_armies(doc, {}, {}, None, {"targets": {}, "by_leader": {}, "events": [], "last": None}, [])
+        self.assertEqual((made[0]["unit_ids"], made[1]["enemy"]), ([0, 1, 2, 3, 4], "BBB"))
 
 
 class SupplyTrucksTest(unittest.TestCase):

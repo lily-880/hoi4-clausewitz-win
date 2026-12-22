@@ -31,6 +31,9 @@ class BeatTest(unittest.TestCase):
         self.assertEqual(self.age("1939-08-15", 24, state), 36.0)
         self.assertEqual(self.age("1939-08-14", 12, state), 0.0)   # the save was loaded again
         self.assertEqual(self.age("1939-08-14", 12, None), 0.0)    # no run yet
+        name = loop.scenario.load().get("name")
+        self.assertEqual(self.age("1939-08-15", 24, dict(state, campaign=["AAA", name])), 36.0)
+        self.assertEqual(self.age("1939-08-15", 24, dict(state, campaign=["AAA", "another war"])), 0.0)
         self.assertEqual(self.age(None, None, state), 0.0)
 
     def test_the_opening_has_short_beats(self):

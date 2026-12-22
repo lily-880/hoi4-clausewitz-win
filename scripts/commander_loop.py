@@ -3,9 +3,9 @@
 
   python -I scripts/commander_loop.py --decider decide_llm --hours 12 --max-ticks 200
 
-Stage goal (records/claude_c05): Poland stops resisting. Detected when the
-target controls no provinces any more, or is no longer at war with us. The
-first game date this is observed is the score.
+The campaign is over when every target of the scenario stopped resisting:
+it controls no province any more, or is no longer at war with us. The game
+date this is first observed is its score; the last one is the score of the run.
 
 Safety:
   * every tick ends paused (live_trial.tick -> run_hours finally);
@@ -153,6 +153,8 @@ def run_age_hours(clock: dict, state_file: Path | None = None) -> float:
         now = datetime.fromisoformat(clock["ui_date"]) + timedelta(hours=int(clock["ui_hour"]))
         st = json.loads((state_file or ROOT / "calling" / "tables" / "rules_state.json").read_text(encoding="utf-8"))
         start, last = datetime.fromisoformat(st["start"]), datetime.fromisoformat(st["last"])
+        if (st.get("campaign") or [None, None])[1] not in (None, scenario.load().get("name")):
+            return 0.0  # that was another campaign
     except (OSError, KeyError, TypeError, ValueError):
         return 0.0
     return 0.0 if now < last else max(0.0, (now - start).total_seconds() / 3600)
@@ -222,6 +224,7 @@ def main(argv=None) -> int:
     dog = subprocess.Popen([sys.executable, "-I", __file__, "--watchdog", "--parent", str(os.getpid())],
                            cwd=str(ROOT), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     score = None
+    scores: dict = {}  # target -> between which two readings it gave up
     prev_ext = None
     prev_measured = None
     home: dict = {}
@@ -286,12 +289,14 @@ def main(argv=None) -> int:
             note_home(home, row)
             with PROGRESS.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
-            done = stopped_resisting(targets, counts, surr, war, clock)
-            STATUS.write_text(json.dumps({"last": row, "score": score, "done": done, "home_lost": home},
+            done = stopped_resisting(targets - set(scores), counts, surr, war, clock)
+            scores.update({t: {"after": prev_measured, "by": measured or row["game"]} for t in done})
+            STATUS.write_text(json.dumps({"last": row, "score": score, "scores": scores, "done": sorted(scores), "home_lost": home},
                                          ensure_ascii=False, indent=2), encoding="utf-8")
-            if done:
+            if done and targets <= set(scores):
                 score = measured or row["game"]
-                STATUS.write_text(json.dumps({"last": row, "score": score, "score_after": prev_measured, "done": done, "home_lost": home,
+                STATUS.write_text(json.dumps({"last": row, "score": score, "score_after": prev_measured, "scores": scores,
+                                              "done": sorted(scores), "home_lost": home,
                                               "note": "target stopped resisting (no provinces or not at war) "
                                                       "between score_after and score"},
                                              ensure_ascii=False, indent=2), encoding="utf-8")
@@ -323,7 +328,7 @@ def main(argv=None) -> int:
             lt.set_clock(False)
         except BaseException:
             pass
-    print(json.dumps({"score": score, "home_lost": home}, ensure_ascii=False))
+    print(json.dumps({"score": score, "scores": scores, "home_lost": home}, ensure_ascii=False))
     return 0
 
 
