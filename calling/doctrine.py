@@ -50,9 +50,11 @@ LOW_SUPPLY = 0.8             # divisions below this get supply by truck (the van
 
 # ------------------------------------------------------------------ state
 def game_time(doc: dict) -> datetime | None:
+    """The game counts the hours of a day 1 to 24. (Taken for no time at all, the beats at 24h found every
+    cooldown expired: the commander was asked the same question again, hybrid run 2, 2026-12-22.)"""
     gt = (doc.get("meta") or {}).get("game_time") or {}
     try:
-        return datetime(gt["year"], gt["month"], gt["day"], gt.get("hour", 0))
+        return datetime(gt["year"], gt["month"], gt["day"]) + timedelta(hours=gt.get("hour") or 0)
     except (KeyError, TypeError, ValueError):
         return None
 

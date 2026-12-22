@@ -168,11 +168,8 @@ PLAN_MAX_AGE_DAYS = 20
 
 
 def _game_dt(doc: dict) -> datetime | None:
-    t = (doc.get("meta") or {}).get("game_time") or {}
-    try:
-        return datetime(int(t["year"]), int(t["month"]), int(t["day"]), int(t.get("hour") or 0) % 24)
-    except (KeyError, TypeError, ValueError):
-        return None
+    import doctrine
+    return doctrine.game_time(doc)
 
 
 def _load_plan(doc: dict) -> dict | None:

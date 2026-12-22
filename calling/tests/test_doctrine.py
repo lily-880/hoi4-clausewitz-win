@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -11,6 +12,15 @@ sys.path[:0] = [str(ROOT / "calling"), str(ROOT / "scripts")]
 
 import doctrine  # noqa: E402
 import staff  # noqa: E402
+
+
+class GameTimeTest(unittest.TestCase):
+    def test_the_last_hour_of_a_day_is_midnight_of_the_next(self):
+        def at(day, hour):
+            return doctrine.game_time({"meta": {"game_time": {"year": 1939, "month": 8, "day": day, "hour": hour}}})
+        self.assertEqual(at(31, 24), datetime(1939, 9, 1))
+        self.assertEqual(at(31, 23), datetime(1939, 8, 31, 23))
+        self.assertIsNone(doctrine.game_time({}))
 
 
 class TraitsTest(unittest.TestCase):
