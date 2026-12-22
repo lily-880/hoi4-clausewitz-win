@@ -379,7 +379,7 @@ def routine(doc: dict, pview: dict, world, state: dict, paths: dict, notes: list
             continue
         orders += _offensive_upkeep(doc, f, world, state, paths, notes, now, ratios.get(f["enemy"]) or {},
                                     camps.get(f["enemy"]) or {}, aimed)
-    orders += _traits(doc, pview, table)
+    orders += _traits(doc, pview, table, state)
     orders += _air(doc, pview, table, state)
     orders += _new_armies(doc, pview, table, world, state, notes)
     return orders
@@ -646,8 +646,17 @@ def _offensive_upkeep(doc, f, world, state, paths, notes, now, ratio: dict, camp
     return orders
 
 
-def _traits(doc: dict, pview: dict, table: dict) -> list[dict]:
+TRAIT_RETRY_H = 120  # a trait the game refused (command power, a missing requirement) waits this long
+
+
+def _traits(doc: dict, pview: dict, table: dict, state: dict | None = None) -> list[dict]:
     orders = []
+    now = game_time(doc)
+    refused = (state if state is not None else {}).setdefault("trait_refused", {})
+    for r in (doc.get("feedback") or {}).get("last_plan_orders") or []:
+        o = r.get("order") or {}
+        if o.get("type") == "learn_trait" and not r.get("ok") and now:
+            refused[f"{o.get('leader_id')}:{o.get('trait')}"] = now.isoformat()
     by_leader = {f["leader_id"]: f for f in table.values() if f.get("leader_id") is not None}
     for c in pview.get("commanders", []) or []:
         if not isinstance(c, dict) or not c.get("learnable_traits"):
@@ -657,7 +666,8 @@ def _traits(doc: dict, pview: dict, table: dict) -> list[dict]:
             continue
         rank = "field_marshal" if f["is_group"] else "general"
         pri = staff.trait_priority(rank, f["role"], staff.armor_share(doc, f["unit_ids"]))
-        pick = next((t for t in pri if t in c["learnable_traits"]), None)
+        pick = next((t for t in pri if t in c["learnable_traits"]
+                     and _hours_between(refused.get(f"{c['leader_id']}:{t}"), now) >= TRAIT_RETRY_H), None)
         if pick:
             orders.append({"type": "learn_trait", "leader_id": c["leader_id"], "trait": pick,
                            "reason": f"规则：按固定顺序给{'元帅' if rank == 'field_marshal' else '将军'}学特质"})
