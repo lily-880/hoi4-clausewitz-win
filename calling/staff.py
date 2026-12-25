@@ -34,6 +34,9 @@ RUSH_RATIO = 1.5                  # force ratio from which plans run in rush mod
                                   # mode the plans of Japan in China (ratio 1.4) attacked by themselves in 54 places
                                   # with 1.5 divisions each: 843 division days for 4 provinces
 WEAKER_RATIO = 0.8           # with less than this part of his strength we are the weaker side
+FAR_WEAKER_RATIO = 0.5       # ... and with less than this no attack on defended ground pays: Poland against Germany (0.39),
+                             # 28 days: at 3 to 6 against one our divisions took 0.8 a day each and lost 2.7, one against
+                             # one 0.8 and 15; all attacks took 194 points and cost 2053, the whole defence cost 2440
 OFFENSIVE_MIN_RATIO = 1.15        # about equal or weaker: no general offensive (the user's rule)
 
 # Rough offensive value of a line battalion (infantry = 1). Vanilla AI force concentration weighs
@@ -373,13 +376,18 @@ def fortified(forts) -> bool:
     return bool(forts) and sum(1 for x in forts if x >= CAREFUL_MAX_FORT) >= FORTIFIED_SHARE * len(forts)
 
 
-def outnumbered(ratios: dict) -> list[str]:
+def far_outnumbered(ratios: dict) -> list[str]:
+    """The same with FAR_WEAKER_RATIO: only empty ground and cut-off divisions are attacked."""
+    return outnumbered(ratios, FAR_WEAKER_RATIO)
+
+
+def outnumbered(ratios: dict, limit: float = WEAKER_RATIO) -> list[str]:
     """The enemies that are stronger than we are, when all of ours are clearly weaker than all of them (`ratios`: enemy ->
     force_ratio's row). Against them divisions are not spent on attacks that wear out both sides alike (focus.py, home.py).
     One front alone says nothing: Japan had 4 divisions against 7 to 11 of Guangxi (0.5 to 0.8) and took most of it."""
     rows = {e: r for e, r in ratios.items() if (r or {}).get("ratio") is not None}
     ours, his = (sum(r[k] for r in rows.values()) for k in ("our_value", "enemy_value"))
-    return sorted(e for e, r in rows.items() if r["ratio"] < 1.0) if his and ours / his < WEAKER_RATIO else []
+    return sorted(e for e, r in rows.items() if r["ratio"] < 1.0) if his and ours / his < limit else []
 
 
 def execution_mode(ratio: float | None, forts=()) -> str:

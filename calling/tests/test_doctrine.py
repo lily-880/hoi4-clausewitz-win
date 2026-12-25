@@ -308,6 +308,7 @@ class OutnumberedTest(unittest.TestCase):
         self.assertEqual(staff.outnumbered({"A": row(600.0, 500.0), "B": row(25.0, 45.0)}), [])   # one weak front of a strong side
         self.assertEqual(staff.outnumbered({"A": row(300.0, 900.0), "B": row(50.0, 40.0)}), ["A"])
         self.assertEqual(staff.outnumbered({"A": {"ratio": None}}), [])
+        self.assertEqual((staff.far_outnumbered({"A": row(600.0, 1000.0)}), staff.far_outnumbered({"A": row(390.0, 1000.0)})), ([], ["A"]))
 
 
 if __name__ == "__main__":

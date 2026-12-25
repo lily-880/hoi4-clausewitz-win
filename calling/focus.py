@@ -455,6 +455,7 @@ class _Field:
         safe = doc.get("_home") or {}
         self.home = set(safe.get("border") or []) | set(safe.get("cities") or [])  # next to the enemy: our own country, cities we took
         self.kept: set[int] = set()           # battles nobody is taken from (reinforced this beat)
+        self.far_weaker = set(state.get("far_weaker") or [])
         self.weaker = set(state.get("weaker") or [])  # the enemies much stronger than we are (staff.outnumbered)
         self.wait: dict[int, list[dict]] = {}  # province -> those who would begin there at once, but wait for the others
         if not self.enemies:
@@ -889,7 +890,7 @@ class _Field:
         else:
             gain += more - cost
         if self.spare(b) and b.days() > WON and chosen + walkers:
-            if b.odds() < ODDS_WEAKER:
+            if b.odds() < ODDS_WEAKER or self.hopeless(b):
                 gain, chosen, walkers = 0.0, [], []
             elif now < ODDS_WEAKER:
                 self.wait[b.pid], chosen = chosen, []
@@ -898,7 +899,12 @@ class _Field:
 
     def spare(self, b: _Battle) -> bool:
         """Is this an attack on an enemy so much stronger that we spare our divisions?"""
-        return b.d > 0 and not b.trap and self.held.get(b.pid) in self.weaker
+        tag = self.held.get(b.pid)
+        return b.d > 0 and (not b.trap or tag in self.far_weaker) and tag in self.weaker
+
+    def hopeless(self, b: _Battle) -> bool:
+        """Far weaker than he is we attack defended ground only where his divisions are cut off (staff.FAR_WEAKER_RATIO)."""
+        return b.d > 0 and self.held.get(b.pid) in self.far_weaker and b.pid not in self.pocket
 
     def _call_up(self, b: _Battle, moves: int, taken: set, left: dict, take) -> tuple[list, float, float]:
         """Divisions that walk to a province next to b, the soonest there first (see reinforce);
@@ -1032,12 +1038,12 @@ def break_off(f: _Field, state: dict) -> list[dict]:
     out, rest = [], {p: until for p, until in (state.get("rest") or {}).items() if lasts({"until": until}, f.now)}
     for p, us in sorted(f.fighters.items()):
         b = f.battles.get(p)
-        if us and b is not None and f.spare(b) and b.front and b.odds(b.front, b.facing) < ODDS_LEAST and b.days() > WON and \
+        if us and b is not None and f.spare(b) and b.front and (f.hopeless(b) or b.odds(b.front, b.facing) < ODDS_LEAST) and b.days() > WON and \
                 not b.added and str(p) not in rest:
             rest[str(p)] = (f.now + timedelta(days=1)).isoformat()
             for uid in sorted(us - f.busy):
                 f.busy.add(uid)
-                out.append({"type": "cancel", "unit_id": uid, "reason": f"规则：进攻 {p} 的兵力不到守军的 {ODDS_LEAST:.0f} 倍，我方处于弱势，停下防守"})
+                out.append({"type": "cancel", "unit_id": uid, "reason": f"规则：我方处于弱势，进攻 {p} 得不偿失，停下防守"})
     for p in sorted(f.stalled):
         b = f.battles[p]
         coming = sum(1 for *_, to in f.sent.values() if to == p)

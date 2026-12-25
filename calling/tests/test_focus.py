@@ -202,6 +202,17 @@ class FocusTest(unittest.TestCase):
         self.assertEqual(attacks(2, {"weaker": ["POL"]}), 0)       # two against one: we wear out as he does
         self.assertGreaterEqual(attacks(4, {"weaker": ["POL"]}), 3)
         self.assertGreater(attacks(2, {"weaker": ["FRA"]}), 0)     # another enemy
+        self.assertEqual(attacks(4, {"weaker": ["POL"], "far_weaker": ["POL"]}), 0)
+
+    def test_the_far_weaker_side_attacks_only_those_who_are_cut_off(self):
+        q = next(q for q in ring(TARGET) if dry(q, TARGET))
+        def attacks(cut_off):
+            doc = stand(fresh(), {q: 5})
+            doc["_ext"]["topology"]["enemy_pockets"] = [{"owner": "POL", "province_ids": [TARGET]}] if cut_off else []
+            rows, _ = self.run_focus(doc, self.only(TARGET), state={"weaker": ["POL"], "far_weaker": ["POL"]})
+            return sum(r["type"] == "attack" and r["target"] == TARGET for r in rows)
+        self.assertEqual(attacks(False), 0)
+        self.assertGreaterEqual(attacks(True), 3)
 
     def test_the_weaker_side_waits_until_all_are_there(self):
         q = next(q for q in ring(TARGET) if dry(q, TARGET))

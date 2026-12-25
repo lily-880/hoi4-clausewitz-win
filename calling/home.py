@@ -54,6 +54,7 @@ RELIEF_H = 120.0      # hours' march divisions are called from to lost or attack
 RELIEF_MAX = 6        # divisions sent against one lost province at most: 2 for each defender and one more
 RELIEF_BEAT = 8       # divisions called per beat for it, all provinces together
 ODDS_WEAKER = 3.0     # from an enemy much stronger than we are (staff.outnumbered) lost ground is taken back with so many
+ODDS_LEAST = 2.0             # ... and they stop below this
                       # divisions for each of his, from next to it, or not at all: the army is what keeps the country
 HOLD = 1.5            # divisions a home province under attack needs for every attacker
 ARRIVE_H = 20.0       # a division this close to a province holds it: nobody can walk in faster
@@ -239,6 +240,7 @@ def orders(doc: dict, state: dict, busy: set, world=None, exclude=(), pview: dic
     home = doc.get("_home") or survey(doc, world)
     g = _Ground(doc, world, home)
     st, weaker = state.setdefault("guards", {}), set(state.get("weaker") or [])
+    far = set(state.get("far_weaker") or [])
     at, relief, members = st.setdefault("at", {}), st.setdefault("relief", {}), set(st.get("members") or [])
     exclude = set(exclude) - members
     army_of = {uid: (u.get("formation") or {}).get("army_id") for uid, u in g.units.items()}
@@ -288,13 +290,23 @@ def orders(doc: dict, state: dict, busy: set, world=None, exclude=(), pview: dic
         want = max(most, min(RELIEF_MAX, 2 * n + 1)) if n else 1
         there = [u for u, p in g.attacking.items() if p == x]
         there += [u for q in ring for u in g.at.get(q, []) if _route(g.units[u])[-1:] == [x] and u not in there]
+        tag = home["ground"].get(x)
+        if n and tag in weaker and (tag in far or len(there) < ODDS_LEAST * n):
+            # sent when it stood empty, or by the plan: they stop, and those on their way as well (Poland, 28 days: 219
+            # attack orders for lost provinces the enemy had filled by then)
+            for uid in sorted({*there, *(int(u) for u, (_, y) in relief.items() if y == x)}):
+                relief.pop(str(uid), None)
+                if uid not in busy and uid in g.units and _route(g.units[uid])[-1:] == [x]:
+                    out.append({"type": "cancel", "unit_id": uid, "reason": f"规则：我方处于弱势，不硬攻有守军的 {x}，停下防守"})
+                    busy.add(uid)
+            there = []
         busy.update(there)
         floor = MIN_ORG_NEXT if n else MIN_ORG_WALK
         next_to = [u for q in ring for u in g.at.get(q, []) if u not in busy and u not in g.defending and org(u) >= floor
                    and str(u) not in at and u not in g.attacking]
-        if n and home["ground"].get(x) in weaker:  # ground is not worth the army: only where we are many against few
+        if n and tag in weaker:  # ground is not worth the army: only where we are many against few
             want = max(want, math.ceil(ODDS_WEAKER * n))
-            if len(there) + len(next_to) < want:
+            if tag in far or len(there) + len(next_to) < want:
                 continue
         for uid in sorted(next_to, key=lambda u: -org(u))[:max(0, want - len(there))]:
             out.append({"type": "attack", "unit_id": uid, "target": x, "reason": f"规则：夺回本土省份 {x}"})
