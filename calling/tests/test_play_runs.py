@@ -11,6 +11,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "calling"), str(ROOT / "scripts")]
 
+import make_start_save as mss  # noqa: E402
 import play_runs as pr  # noqa: E402
 
 
@@ -28,14 +29,9 @@ class LineTest(unittest.TestCase):
             self.assertEqual((r["scenario"], r["tables"]), ("jap_1939_08", "a/b"))
             self.assertEqual(pr.loop_arguments(r)[-2:], ["--scenario", "jap_1939_08"])
 
-    def test_another_country_of_the_same_save(self):
-        r = pr.parse("poland decide_rules CC_base 150 pol_1939_08 tag=POL")
-        self.assertEqual((r["scenario"], r["tag"], r["tables"]), ("pol_1939_08", "POL", None))
-        self.assertIsNone(pr.parse("rules9 decide_rules CC_base 80")["tag"])
-
     def test_empty_lines_and_mistakes(self):
         self.assertEqual([pr.parse(x) for x in ("", "   ", "# later: rules10")], [None] * 3)
-        for bad in ("rules9 decide_rules CC_base", "rules9 decide_rules CC_base many", "a b c 5 one two", "a b c 5 country=POL"):
+        for bad in ("rules9 decide_rules CC_base", "rules9 decide_rules CC_base many", "a b c 5 one two"):
             self.assertRaises(ValueError, pr.parse, bad)
 
 
@@ -63,6 +59,22 @@ class QueueTest(unittest.TestCase):
 
     def test_hold_stops_between_two_games(self):
         self.assertEqual(self.played("a decide_rules CC_x 1\nb decide_rules CC_x 1\n", lambda f, d, name: (d / "HOLD").touch()), ["a"])
+
+
+class StartSaveTest(unittest.TestCase):
+    HEAD = mss.PLAYER + b"GER\x3e\x2e\x01\x00\x17\x00\x07\x00fascism" + mss.ENTRY + b"GER\x01\x00\x03\x00"
+
+    def test_the_copy_names_the_other_country_and_nothing_else_changes(self):
+        save = self.HEAD + b"owner=\x0f\x00\x03\x00GER" * 3
+        new = mss.played_by(save, "pol")
+        self.assertEqual([i for i in range(len(save)) if save[i] != new[i]],
+                         [len(mss.PLAYER) + i for i in range(3)] + [self.HEAD.rindex(b"GER") + i for i in range(3)])
+        self.assertEqual(new.count(b"POL"), 2)
+
+    def test_what_is_not_such_a_save_is_refused(self):
+        for bad, tag in ((b"HOI4txt player=\"GER\"", "POL"), (self.HEAD, "POLAND"),
+                         (self.HEAD[:-7] + b"FRA\x01\x00\x03\x00", "POL")):
+            self.assertRaises(ValueError, mss.played_by, bad, tag)
 
 
 if __name__ == "__main__":

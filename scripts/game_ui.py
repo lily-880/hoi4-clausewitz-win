@@ -214,15 +214,15 @@ def launch(save: str | None = None) -> None:
     print("launched:", " ".join(argv[1:]))
 
 
-def launch_bg(save: str | None = None, watch_s: float = 180.0, tag: str | None = None) -> dict:
+def launch_bg(save: str | None = None, watch_s: float = 180.0) -> dict:
     """Relaunch the game without taking the user's foreground (user 2026-11-25):
     start minimised / not activated, and whenever the game window still grabs the
     foreground while loading, hand it straight back to the window the user had
-    and push the game to the bottom of the z-order. `tag`: the country to play."""
+    and push the game to the bottom of the z-order."""
     prev = user32.GetForegroundWindow()
     subprocess.run(["taskkill", "/F", "/IM", "hoi4.exe"], capture_output=True)
     time.sleep(3)
-    argv = [EXE, "-gdpr-compliant"] + ([f"-start_save={save}"] if save else []) + ([f"-start_tag={tag}"] if tag else [])
+    argv = [EXE, "-gdpr-compliant"] + ([f"-start_save={save}"] if save else [])
     si = subprocess.STARTUPINFO()
     si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     si.wShowWindow = 7  # SW_SHOWMINNOACTIVE
@@ -260,7 +260,6 @@ def main(argv=None) -> int:
     l.add_argument("--save")
     lb = sub.add_parser("launch-bg", help="relaunch without taking the user's foreground")
     lb.add_argument("--save")
-    lb.add_argument("--tag", help="the country to play, another one than in the save")
     w = sub.add_parser("scroll")
     w.add_argument("x", type=float)
     w.add_argument("y", type=float)
@@ -274,7 +273,7 @@ def main(argv=None) -> int:
     elif a.cmd == "idle":
         print(f"user idle {idle_seconds():.0f}s")
     elif a.cmd == "launch-bg":
-        print(launch_bg(a.save, tag=a.tag))
+        print(launch_bg(a.save))
     elif a.cmd == "click":
         click(a.x, a.y, a.right)
     elif a.cmd == "key":
