@@ -276,6 +276,7 @@ def main(argv=None) -> int:
                    "pause": clock.get("pause"),
                    "target_provinces": counts, "target_surrender_pct": surr, "target_war": war,
                    "home_lost": tick.get("home_lost"),
+                   "peace_conferences": ext.get("peace_conferences"),  # while there is one nobody capitulates
                    "orders_ok": sum(1 for e in executed if e.get("ok")),
                    "orders_refused": sum(1 for e in executed if not e.get("ok")),
                    "halted": tick.get("halted"),

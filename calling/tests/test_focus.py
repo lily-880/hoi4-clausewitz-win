@@ -125,16 +125,20 @@ class FocusTest(unittest.TestCase):
     def test_a_province_with_an_enemy_stack_next_to_it_keeps_one_division(self):
         q = next(q for q in ring(TARGET) if dry(q, TARGET) and
                  any(n in BORDER and n != TARGET for n in mg.land_neighbours(q)))
-        # nobody in the target: whoever goes leaves q at once
-        rows, _ = self.run_focus(stand(fresh(), {q: 2}), self.only(TARGET, n=0))
-        self.assertEqual(len(rows), 1)
+        # nobody in the target: whoever goes leaves q at once. For plain ground one stays, for this one nobody
+        with mock.patch.object(focus, "EMPTY_VALUE", 1e9):
+            rows, _ = self.run_focus(stand(fresh(), {q: 1}), self.only(TARGET, n=0))
+        self.assertEqual(rows, [])
+        rows, _ = self.run_focus(stand(fresh(), {q: 1}), self.only(TARGET, n=0))
+        self.assertEqual([r["target"] for r in rows], [TARGET])
         # defended: those who attack it stand in q until it is won
         rows, _ = self.run_focus(stand(fresh(), {q: 3}), self.only(TARGET))
         self.assertEqual(len(rows), 3)
-        # a province of our own country keeps one near the end as well, unlike the others
-        for home_ground, n in ((True, 1), (False, 2)):
+        # a province of our own country always keeps one, near the end as well, unlike the others
+        for home_ground, end, n in ((True, False, 1), (True, True, 1), (False, True, 2)):
             doc = stand(fresh(), {q: 2})
-            doc["_ext"]["surrender"] = {"POL": {"progress_pct": 100.0 - focus.LAST_PUSH}}
+            if end:
+                doc["_ext"]["surrender"] = {"POL": {"progress_pct": 100.0 - focus.LAST_PUSH}}
             if home_ground:
                 doc["_home"] = {"lost": {}, "border": [q], "ground": {}, "worth": {}}
             rows, _ = self.run_focus(doc, self.only(TARGET, n=0))
@@ -386,13 +390,18 @@ class FocusTest(unittest.TestCase):
                                for b in BORDER if b != a and q in ring(b))
         doc = stand(fresh(), {q: 1})
         counts = {p: 9 for p in BORDER if p != empty}
-        gone = lambda d, live: [r["target"] for r in focus.focus_orders(copy.deepcopy(d), {}, set(), live)[0]]
+        def gone(d, live):
+            with mock.patch.object(focus, "EMPTY_VALUE", 1e9):           # plain ground, nothing to risk for
+                return [r["target"] for r in focus.focus_orders(copy.deepcopy(d), {}, set(), live)[0]]
         self.assertEqual(gone(doc, FakeLive(counts)), [])                # a fresh stack could walk in
         beaten = FakeLive(counts)
         beaten.stacks_in = lambda tag, provs: {p: [5.0] * counts[p] for p in provs if counts.get(p)}
         self.assertEqual(gone(doc, beaten), [empty])                     # a beaten one could not
         doc["_ext"]["surrender"] = {"POL": {"progress_pct": 100.0 - focus.LAST_PUSH}}
         self.assertEqual(gone(doc, FakeLive(counts)), [empty])           # and near the end it does not matter
+        doc["_ext"].pop("surrender")
+        self.assertEqual([r["target"] for r in focus.focus_orders(copy.deepcopy(doc), {}, set(), FakeLive(counts))[0]],
+                         [empty])                                        # nor for ground worth having
 
     def test_divisions_are_called_to_ground_of_ours_where_none_stand(self):
         # a city next to our ground, nobody of ours next to it, fresh divisions one province behind
@@ -478,7 +487,7 @@ class CallUpTest(unittest.TestCase):
             if quiet(f) and f != q and f not in mg.land_neighbours(q)
             and focus.home.WALK[False] * focus.MARCH_H[False] < mg.dist(q, m) + mg.dist(m, f) < focus.home.WALK[True] * focus.MARCH_H[True])
         self.assertGreaterEqual(worth(self.target), focus.CITY_VALUE)
-        self.counts = {p: 9 for p in BORDER if p != self.target}  # the one next to the target has to stay
+        self.counts = {p: 9 for p in BORDER if p != self.target}
 
     def doc(self, fast):
         doc = fresh()
@@ -488,6 +497,7 @@ class CallUpTest(unittest.TestCase):
             u.update(province_id=self.ring if i == 0 else self.far, organization=70.0)
             u.pop("order", None)
         doc["world"]["own_units"] = there
+        doc["_home"] = {"lost": {}, "border": [self.ring], "ground": {}, "worth": {}}  # the one next to the target has to stay
         return doc
 
     def test_infantry_comes_from_far_only_for_a_province_worth_it(self):
@@ -690,6 +700,8 @@ class StallTest(unittest.TestCase):
         day, rows, ids, state = self.run_for(8)
         self.assertEqual((day, [(r["type"], r["unit_id"]) for r in rows]), (focus.STALL_DAYS, [("cancel", ids[0])]))
         self.assertIsNotNone(dl._to_contract(rows[0], 1))
+        # the plan sent it in again: no second order while the rest lasts
+        self.assertEqual(self.beat(copy.deepcopy(state), 108)[0], [])
         # two rested divisions do not begin again at once, FORCE of them may, and after REST_DAYS two may
         self.assertEqual(self.beat(copy.deepcopy(state), 120, org=12.0, attackers=0, idle=2)[0], [])
         self.assertEqual(len(self.beat(copy.deepcopy(state), 120, org=12.0, attackers=0, idle=focus.FORCE)[0]), focus.FORCE)

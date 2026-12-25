@@ -587,6 +587,14 @@ def _capture_once():
                 _surr_scale[c] = (total_, lim_)
             except Exception:
                 continue
+        # The game's check for a capitulation (0x729270) returns at once while any peace conference is in progress
+        # ([game state + 0x4e0] + 0x14, the number of them): until it ends nobody in the world gives up, however
+        # much he has lost.
+        try:
+            conferences = i(gs + 0x4e0 + 0x14)
+            conferences = conferences if 0 <= conferences <= 64 else None
+        except Exception:
+            conferences = None
         # ---- map topology for the commander ----
         from collections import deque
         region_of = {}
@@ -719,6 +727,7 @@ def _capture_once():
                              for k, v in sorted(enemy_border.items())],
             'enemy_controlled_provinces': foe_counts,
             'surrender': surrender,
+            'peace_conferences': conferences,
             'own_controlled_provinces': sum(1 for v in controller.values() if v == me),
             'own_watch_border': sorted(own_watch),
             'own_watch_facing': {str(k): v for k, v in sorted(own_watch_detail.items())},

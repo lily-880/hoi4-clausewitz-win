@@ -1,5 +1,5 @@
 """One line a beat of any recorded war, several enemies included: what our divisions do, their supply, and for every
-enemy the surrender progress (100 = it gives up) and the provinces it still holds.
+enemy next to us or with losses the surrender progress (100 = it gives up) and the provinces it still holds.
 Usage: python -I research/tools/war_view.py <stamp of the first beat> [every n-th beat, default 5] [stamp of the last beat]
 The stamps are those in the file names of research/claude_live/tick_<stamp>_capture.json."""
 import json
@@ -26,8 +26,10 @@ def line(doc: dict) -> str:
                    else "疲惫" if (u.get("organization") or 0) < TIRED else "空闲" for u in units)
     supply = [((u.get("supply") or {}).get("ratio") or 0) for u in units]
     battles = sum(1 for c in w["combats"] if set(c.get("attacker_unit_ids") or []) & mine)
+    lost = {t: r.get("progress_pct") for t, r in (ext.get("surrender") or {}).items()}
+    beside = {(e.get("controller") or {}).get("tag") for e in ext.get("enemy_border") or []}
     foes = sorted((ext.get("enemy_controlled_provinces") or {}).items(), key=lambda x: -x[1])
-    state = "  ".join(f"{t} {((ext.get('surrender') or {}).get(t) or {}).get('progress_pct')}%/{n}省" for t, n in foes)
+    state = "  ".join(f"{t} {lost.get(t)}%/{n}省" for t, n in foes if t in beside or lost.get(t))
     return (f"{g['month']:02d}-{g['day']:02d} {g['hour']:02d}时  {len(units)}个师：" + " ".join(f"{k}{does[k]}" for k in
             ("进攻", "防守", "行军", "空闲", "疲惫")) + f"  进攻战{battles}场  补给{sum(supply) / max(1, len(supply)):.2f}  {state}")
 

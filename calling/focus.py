@@ -50,8 +50,8 @@ This is the player's own advice in numbers: "attack where the enemy has no divis
 them, with everything near, and make the breach wider".
 
 Generic: only enemies our offensive sections face; divisions of defensive armies and on home
-defence borders are never used; a province with an enemy stack next to it keeps one division (home
-provinces always, see home.py; others not when the stack fights or was just beaten).
+defence borders are never used; a home province or a city we took with an enemy stack next to it
+keeps one division (see home.py), other ground only for want of an open province worth having.
 Enemy divisions are counted as a player sees them (doctrine.front_seen)."""
 from __future__ import annotations
 
@@ -636,14 +636,17 @@ class _Field:
         """Divisions that have to stay in our province q: its defence, a pocket it closes, one when an
         enemy stack other than the target's could walk into it. An attack on a defended province leaves
         nobody out of q before it is won (rules run 5, 1939-08-27: the only division next to the capital
-        stood idle there for its sake). A home province always keeps the one (home.py calls it back)."""
+        stood idle there for its sake). A home province and a city we took always keep the one (home.py
+        calls it back). Any other ground is left for an open province worth having: in the two Japanese
+        runs he walked into 1 to 4 in a hundred of our empty provinces a day, while 13 open ones of his
+        a beat were not entered because the only division next to them had to stay."""
         n = max(self.hold.get(q, 0), HOLD_MIN if q in self.closing else 0)
         b = self.battles.get(target)
         if b is not None and b.d > 0:
             return n
         if q in self.home:
             return max(n, int(any(x != target and self.seen.get(x) for x in mg.land_neighbours(q) if x in self.held)))
-        if n or self.need.get(self.held.get(target), 100.0) <= LAST_PUSH:
+        if n or (b is not None and not b.plain) or self.need.get(self.held.get(target), 100.0) <= LAST_PUSH:
             return n
         return int(any(x != target and self.threatens(x) for x in mg.land_neighbours(q) if x in self.held))
 
@@ -805,12 +808,13 @@ class _Field:
 
 def break_off(f: _Field, state: dict) -> list[dict]:
     """Attacks that get nowhere with fewer than FORCE divisions and nobody to help them: they stop, recover and hold
-    the line. Not where the plans rush: they would send the divisions in again at once."""
+    the line. Not where the plans rush: they would send the divisions in again at once. A careful plan does so here
+    and there as well (Japan run 3: 39 orders in 22 beats for one province, the battle went on): one order per rest."""
     out, rest = [], {p: until for p, until in (state.get("rest") or {}).items() if lasts({"until": until}, f.now)}
     for p in sorted(f.stalled):
         b = f.battles[p]
         coming = sum(1 for *_, to in f.sent.values() if to == p)
-        if (state.get("modes") or {}).get(f.held[p]) in (None, "rush") or b.added or b.moves or b.count() + coming >= FORCE:
+        if str(p) in rest or (state.get("modes") or {}).get(f.held[p]) in (None, "rush") or b.added or b.moves or b.count() + coming >= FORCE:
             continue
         rest[str(p)] = (f.now + timedelta(days=REST_DAYS)).isoformat()
         for uid in sorted(f.fighters[p] - f.busy):
