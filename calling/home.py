@@ -53,6 +53,8 @@ KEEP_H = 24.0         # a guard stays this long after the danger is over
 RELIEF_H = 120.0      # hours' march divisions are called from to lost or attacked home ground
 RELIEF_MAX = 6        # divisions sent against one lost province at most: 2 for each defender and one more
 RELIEF_BEAT = 8       # divisions called per beat for it, all provinces together
+ODDS_WEAKER = 3.0     # from an enemy much stronger than we are (staff.outnumbered) lost ground is taken back with so many
+                      # divisions for each of his, from next to it, or not at all: the army is what keeps the country
 HOLD = 1.5            # divisions a home province under attack needs for every attacker
 ARRIVE_H = 20.0       # a division this close to a province holds it: nobody can walk in faster
 SORTIE_MAX = 2        # a guard attacks a stack of so many divisions at most, or one that others attack too
@@ -236,7 +238,7 @@ def orders(doc: dict, state: dict, busy: set, world=None, exclude=(), pview: dic
     `relief` (division -> [to, for])."""
     home = doc.get("_home") or survey(doc, world)
     g = _Ground(doc, world, home)
-    st = state.setdefault("guards", {})
+    st, weaker = state.setdefault("guards", {}), set(state.get("weaker") or [])
     at, relief, members = st.setdefault("at", {}), st.setdefault("relief", {}), set(st.get("members") or [])
     exclude = set(exclude) - members
     army_of = {uid: (u.get("formation") or {}).get("army_id") for uid, u in g.units.items()}
@@ -290,6 +292,10 @@ def orders(doc: dict, state: dict, busy: set, world=None, exclude=(), pview: dic
         floor = MIN_ORG_NEXT if n else MIN_ORG_WALK
         next_to = [u for q in ring for u in g.at.get(q, []) if u not in busy and u not in g.defending and org(u) >= floor
                    and str(u) not in at and u not in g.attacking]
+        if n and home["ground"].get(x) in weaker:  # ground is not worth the army: only where we are many against few
+            want = max(want, math.ceil(ODDS_WEAKER * n))
+            if len(there) + len(next_to) < want:
+                continue
         for uid in sorted(next_to, key=lambda u: -org(u))[:max(0, want - len(there))]:
             out.append({"type": "attack", "unit_id": uid, "target": x, "reason": f"规则：夺回本土省份 {x}"})
             busy.add(uid)
@@ -397,13 +403,14 @@ def sorties(doc: dict, state: dict, busy: set, world=None, given=()) -> list[dic
     if not free:
         return []
     g = _Ground(doc, world, doc.get("_home") or survey(doc, world))
+    weaker = set(state.get("weaker") or [])
     river = {p["province_id"]: p.get("has_river_crossing") or {} for p in (doc.get("world") or {}).get("provinces") or []}
     attacked = Counter(g.attacking.values()) + Counter(r["target"] for r in given if r["type"] == "attack")
     out = []
     for uid in sorted(free, key=lambda u: -(g.units[u].get("organization") or 0)):
         q = g.units[uid]["province_id"]
         wet = {x for x in g.stacks(q) if (river.get(q) or {}).get(str(x))}
-        rows = [(attacked[x] > 0, x in wet, g.seen[x], x) for x in g.stacks(q)
+        rows = [(attacked[x] > 0, x in wet, g.seen[x], x) for x in g.stacks(q) if g.home["ground"].get(x) not in weaker
                 if attacked[x] >= (2 if x in wet else 1) or (g.seen[x] <= SORTIE_MAX and x not in wet)]
         if rows:
             x = min(rows)[-1]

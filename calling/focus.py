@@ -136,6 +136,11 @@ TOGETHER_COST = 0.3           # days: their way into the province begins anew as
 TOGETHER_MOST = 60            # divisions a beat that begin anew: every one takes two orders
 REST_DAYS = 5.0               # where we broke off, nobody attacks again for so long but FORCE divisions together, and
                               # enough of them for what he has left
+ODDS_WEAKER = 3.0             # against an enemy much stronger than we are an attack begins with so many divisions' worth in
+                              # front for each of his (or when he is about to break), and all of them at once: at such
+                              # odds a division loses a fifth of what it does one against one, and takes twice as much
+                              # (1282 stretches of battle). A cut that is worth closing is excepted
+ODDS_LEAST = 2.0              # ... and it stops when it has fewer
 HOLD = 1.5                    # divisions a defence keeps for every attacker ...
 HOLD_MIN = 2                  # ... and at least; as many stay in a province that closes a pocket (one while the
                               # chain has gaps: in two Japanese runs one division held 2000 province days without a loss)
@@ -285,12 +290,20 @@ class _Battle:
 
     def strength_of(self, at: dict[int, int], facing: int | None = None) -> float:
         """What an attack by these takes (massed); `facing`: his divisions in front, else as many as there is room for."""
+        return massed(*self._lines(at, facing))
+
+    def odds(self, at: dict[int, int] | None = None, facing: int | None = None) -> float:
+        """Divisions' worth of attack in front for every one of his."""
+        ours, his = self._lines(self.at if at is None else at, facing)
+        return ours / his if his > 0 else 99.0
+
+    def _lines(self, at: dict[int, int], facing: int | None) -> tuple[float, float]:
         dry = sum(n for q, n in at.items() if not self.wet.get(q))
         wet = sum(n for q, n in at.items() if self.wet.get(q))
         sides = sum(1 for n in at.values() if n > 0)
         first, more = WIDTH.get(self.terrain or "", WIDTH_DEFAULT)
         his = facing if facing is not None else min(self.d, math.ceil((first + more * max(0, sides - 1)) / DIVISION_WIDTH))
-        return massed(front_strength(dry, wet, sides, self.terrain, self.width, self.fort), his)
+        return front_strength(dry, wet, sides, self.terrain, self.width, self.fort), his
 
     def strength(self, extra: int | None = None) -> float:
         at = dict(self.at)
@@ -442,6 +455,8 @@ class _Field:
         safe = doc.get("_home") or {}
         self.home = set(safe.get("border") or []) | set(safe.get("cities") or [])  # next to the enemy: our own country, cities we took
         self.kept: set[int] = set()           # battles nobody is taken from (reinforced this beat)
+        self.weaker = set(state.get("weaker") or [])  # the enemies much stronger than we are (staff.outnumbered)
+        self.wait: dict[int, list[dict]] = {}  # province -> those who would begin there at once, but wait for the others
         if not self.enemies:
             return
         rows = (doc.get("_ext") or {}).get("enemy_border") or []
@@ -826,6 +841,7 @@ class _Field:
         at = dict(b.at)
         start = b.strength()
         gain = cost = 0.0  # cost: what the battles they leave lose
+        self.wait.pop(b.pid, None)
 
         def take(r: dict, x: int) -> None:
             nonlocal cost
@@ -861,6 +877,7 @@ class _Field:
                 take(best[1], best[1]["q"])
             days = b.days()
             gain = b.rate(b.strength()) - b.rate(start)
+        now = b.odds()
         walkers, latest, more = self._call_up(b, moves, taken, left, take)
         might = self.might.get(b.pid, 0.0) + sum(r["org"] for r in chosen) + sum(r["org"] for r, _ in walkers)
         if b.d > 0 and b.pid in self.resting and (b.count() < FORCE or b.org >= HOPELESS * might):
@@ -871,8 +888,17 @@ class _Field:
             chosen, walkers = (chosen, walkers) if ready else ([], [])
         else:
             gain += more - cost
+        if self.spare(b) and b.days() > WON and chosen + walkers:
+            if b.odds() < ODDS_WEAKER:
+                gain, chosen, walkers = 0.0, [], []
+            elif now < ODDS_WEAKER:
+                self.wait[b.pid], chosen = chosen, []
         b.at = at
         return gain, chosen, walkers, days
+
+    def spare(self, b: _Battle) -> bool:
+        """Is this an attack on an enemy so much stronger that we spare our divisions?"""
+        return b.d > 0 and not b.trap and self.held.get(b.pid) in self.weaker
 
     def _call_up(self, b: _Battle, moves: int, taken: set, left: dict, take) -> tuple[list, float, float]:
         """Divisions that walk to a province next to b, the soonest there first (see reinforce);
@@ -1004,6 +1030,14 @@ def break_off(f: _Field, state: dict) -> list[dict]:
     Not where the plans rush: they would send the divisions in again at once. A careful plan does so here and there as
     well (Japan run 3: 39 orders in 22 beats for one province, the battle went on): one order per rest."""
     out, rest = [], {p: until for p, until in (state.get("rest") or {}).items() if lasts({"until": until}, f.now)}
+    for p, us in sorted(f.fighters.items()):
+        b = f.battles.get(p)
+        if us and b is not None and f.spare(b) and b.front and b.odds(b.front, b.facing) < ODDS_LEAST and b.days() > WON and \
+                not b.added and str(p) not in rest:
+            rest[str(p)] = (f.now + timedelta(days=1)).isoformat()
+            for uid in sorted(us - f.busy):
+                f.busy.add(uid)
+                out.append({"type": "cancel", "unit_id": uid, "reason": f"规则：进攻 {p} 的兵力不到守军的 {ODDS_LEAST:.0f} 倍，我方处于弱势，停下防守"})
     for p in sorted(f.stalled):
         b = f.battles[p]
         coming = sum(1 for *_, to in f.sent.values() if to == p)
@@ -1085,6 +1119,8 @@ def focus_orders(doc: dict, state: dict, busy: set, world=None, exclude=()) -> t
         b = battles[p]
         f.kept.add(p)  # reinforced: nobody is taken from it again this beat
         what = "没有守军" if not b.d else f"守军 {b.d} 个师"
+        for r in f.wait.get(p) or []:  # they begin when the others are there (keep_posts)
+            f.posts.setdefault(str(r["id"]), [r["q"], p, f.now.isoformat() if f.now else None])
         for r, x in ([(r, None) for r in chosen] + walkers)[:MAX_ORDERS - len(out)]:
             busy.add(r["id"])
             r["guard"] = False  # it has its order

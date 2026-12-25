@@ -339,6 +339,7 @@ def opening(doc: dict, pview: dict, world, state: dict, notes: list) -> list[dic
             notes.append({"warning": f"{enemy} 找不到纵深目标"})
         if ratios[enemy].get("ratio") is not None and ratios[enemy]["ratio"] < staff.OFFENSIVE_MIN_RATIO:
             notes.append({"hold": f"{enemy} 方向兵力比 {ratios[enemy]['ratio']}，不发起全线进攻"})
+    state["weaker"] = staff.outnumbered(ratios)
     # fronts, arrows, execution: the group's plan covers its armies on the main section; an army on other ground
     # or against another enemy has a plan of its own, and a group of such armies only has none
     for g in groups:
@@ -412,6 +413,7 @@ def routine(doc: dict, pview: dict, world, state: dict, paths: dict, notes: list
                       and f["enemy"] == enemy for u in f["unit_ids"]})
         ratios[enemy] = staff.force_ratio(doc, enemy, ids, world)
         notes.append({"force_ratio": ratios[enemy]})
+    state["weaker"] = staff.outnumbered(ratios)
     camps = {e: campaign_progress(state, e, now) for e in attack_targets(doc)}
     notes.append({"campaign": camps})
     aimed = {l["path"][-1] for f in table.values() for x in f["fronts"]

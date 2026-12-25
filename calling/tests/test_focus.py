@@ -193,6 +193,27 @@ class FocusTest(unittest.TestCase):
         self.assertGreaterEqual(gain(near), focus.FINISH_SURE * (focus.SURE_FROM - 1) - 1e-6)
         self.assertFalse(any(b.trap for b in field(100 - focus.LAST_PUSH + 1).battles.values()))
 
+    def test_the_weaker_side_attacks_only_at_good_odds_and_all_at_once(self):
+        q = next(q for q in ring(TARGET) if dry(q, TARGET))
+        def attacks(n, state):
+            rows, _ = self.run_focus(stand(fresh(), {q: n}), self.only(TARGET), state=state)
+            return sum(r["type"] == "attack" and r["target"] == TARGET for r in rows)
+        self.assertGreater(attacks(2, {}), 0)
+        self.assertEqual(attacks(2, {"weaker": ["POL"]}), 0)       # two against one: we wear out as he does
+        self.assertGreaterEqual(attacks(4, {"weaker": ["POL"]}), 3)
+        self.assertGreater(attacks(2, {"weaker": ["FRA"]}), 0)     # another enemy
+
+    def test_the_weaker_side_waits_until_all_are_there(self):
+        q = next(q for q in ring(TARGET) if dry(q, TARGET))
+        held = set(BORDER)
+        back = next(n for n in mg.land_neighbours(q) if n not in held and n not in ring(TARGET)
+                    and n in {p["province_id"] for p in BASE["world"]["provinces"]} and not held & set(mg.land_neighbours(n)))
+        state = {"weaker": ["POL"]}
+        rows, _ = self.run_focus(stand(fresh(), {q: 2, back: 3}), self.only(TARGET), state=state)
+        self.assertEqual([r for r in rows if r["type"] == "attack" and r["target"] == TARGET], [])
+        self.assertTrue(any(r["type"] == "move" for r in rows))    # the others come ...
+        self.assertEqual(len(state["posts"]), 2)                   # ... and these two wait for them
+
     def test_defenders_attack_others_but_not_those_who_attack_them(self):
         q = next(q for q in ring(TARGET) if dry(q, TARGET))
         doc = stand(fresh(), {q: 8})

@@ -335,6 +335,15 @@ class RetakeTest(unittest.TestCase):
         self.assertEqual(day([*leaving, (3, behind)], {foe: 2})[0], [gate] if any(
             q not in (behind, gate) and q not in LAND and q not in OTHER for q in mg.land_neighbours(gate)) else [])
 
+    def test_the_weaker_side_takes_ground_back_only_where_it_is_many_against_few(self):
+        def attacks(n, state, stacks):
+            doc = units([(i, BACK) for i in range(1, n + 1)], lost=[DOOR])
+            return sum(r["type"] == "attack" for r in self.run_home(doc, World(stacks, [DOOR]), state)[0])
+        self.assertEqual(attacks(2, {}, {DOOR: 1}), 2)
+        self.assertEqual(attacks(2, {"weaker": ["POL"]}, {DOOR: 1}), 0)
+        self.assertEqual(attacks(4, {"weaker": ["POL"]}, {DOOR: 1}), 3)
+        self.assertEqual(attacks(2, {"weaker": ["POL"]}, {}), 1)   # nobody holds it: walk in
+
     def test_nobody_is_sent_where_no_way_leads(self):
         doc = units([(1, FAR)], lost=[DOOR])
         g = home._Ground(doc, World({}, [DOOR]), home.survey(doc, World({}, [DOOR])))

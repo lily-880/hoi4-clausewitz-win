@@ -301,5 +301,14 @@ class SupplyTrucksTest(unittest.TestCase):
         self.assertEqual(self.orders(level=None), [])  # not readable: leave it alone
 
 
+class OutnumberedTest(unittest.TestCase):
+    def test_it_is_the_whole_army_that_counts(self):
+        row = lambda ours, his: {"our_value": ours, "enemy_value": his, "ratio": round(ours / his, 2)}
+        self.assertEqual(staff.outnumbered({"A": row(380.0, 990.0)}), ["A"])
+        self.assertEqual(staff.outnumbered({"A": row(600.0, 500.0), "B": row(25.0, 45.0)}), [])   # one weak front of a strong side
+        self.assertEqual(staff.outnumbered({"A": row(300.0, 900.0), "B": row(50.0, 40.0)}), ["A"])
+        self.assertEqual(staff.outnumbered({"A": {"ratio": None}}), [])
+
+
 if __name__ == "__main__":
     unittest.main()

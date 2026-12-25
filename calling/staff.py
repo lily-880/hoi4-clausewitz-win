@@ -33,6 +33,7 @@ RUSH_RATIO = 1.5                  # force ratio from which plans run in rush mod
                                   # ... below: careful, the attacks are ours to concentrate (focus.py). In balanced
                                   # mode the plans of Japan in China (ratio 1.4) attacked by themselves in 54 places
                                   # with 1.5 divisions each: 843 division days for 4 provinces
+WEAKER_RATIO = 0.8           # with less than this part of his strength we are the weaker side
 OFFENSIVE_MIN_RATIO = 1.15        # about equal or weaker: no general offensive (the user's rule)
 
 # Rough offensive value of a line battalion (infantry = 1). Vanilla AI force concentration weighs
@@ -370,6 +371,15 @@ def force_ratio(doc: dict, tag: str, our_ids: list[int], world=None) -> dict:
 def fortified(forts) -> bool:
     """Is a line with forts of these levels fortified as a whole? Careful plans leave the strong forts alone."""
     return bool(forts) and sum(1 for x in forts if x >= CAREFUL_MAX_FORT) >= FORTIFIED_SHARE * len(forts)
+
+
+def outnumbered(ratios: dict) -> list[str]:
+    """The enemies that are stronger than we are, when all of ours are clearly weaker than all of them (`ratios`: enemy ->
+    force_ratio's row). Against them divisions are not spent on attacks that wear out both sides alike (focus.py, home.py).
+    One front alone says nothing: Japan had 4 divisions against 7 to 11 of Guangxi (0.5 to 0.8) and took most of it."""
+    rows = {e: r for e, r in ratios.items() if (r or {}).get("ratio") is not None}
+    ours, his = (sum(r[k] for r in rows.values()) for k in ("our_value", "enemy_value"))
+    return sorted(e for e, r in rows.items() if r["ratio"] < 1.0) if his and ours / his < WEAKER_RATIO else []
 
 
 def execution_mode(ratio: float | None, forts=()) -> str:
