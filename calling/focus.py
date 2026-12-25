@@ -112,7 +112,8 @@ STALL_LEFT = 16.0             # ... and has so many days to go at the rate his o
 STALL_ORG = 30.0              # with less he is as good as beaten
 REST_DAYS = 5.0               # where we broke off, nobody attacks again for so long but FORCE divisions together
 HOLD = 1.5                    # divisions a defence keeps for every attacker ...
-HOLD_MIN = 2                  # ... and at least; as many stay in a province that closes a pocket
+HOLD_MIN = 2                  # ... and at least; as many stay in a province that closes a pocket (one while the
+                              # chain has gaps: in two Japanese runs one division held 2000 province days without a loss)
 BASE_VALUE = 0.4              # any province: it opens the line
 POCKET_VALUE = 1.0            # an encircled division: destroyed when beaten, and ours around it are free
 TRAP_VALUE = 3.0              # a division trapped by the cut we are working on (encircle.py): a quarter of his
@@ -361,7 +362,7 @@ class _Field:
         self.op: dict | None = None           # the cut we are working on
         self.rail: dict[int, float] = {}      # railway provinces still missing on a supply line -> their worth
         self.lines: dict[int, dict] = {}      # big city -> its supply line (supply_lines.lines)
-        self.closing: set[int] = set()        # our provinces that close a pocket
+        self.closing: dict[int, int] = {}     # our provinces in the chain of a cut -> divisions they keep
         safe = doc.get("_home") or {}
         self.home = set(safe.get("border") or []) | set(safe.get("cities") or [])  # next to the enemy: our own country, cities we took
         self.kept: set[int] = set()           # battles nobody is taken from (reinforced this beat)
@@ -546,7 +547,10 @@ class _Field:
                 b.trap = TRAP_VALUE * op["trapped"] * encircle.SURE ** len(op["cut"]) / (1.0 + op["days"] / 5.0)
                 b.want = min(MAX_WANT, max(EMPTY_WANT, math.ceil(HOLD_MIN * len(op["cut"]) / len(touching))))
         state["cuts"] = rows[-4:]
-        self.closing = {p for r in rows for p in r["cut"] if p not in land}
+        self.closing = {}
+        for r in rows:
+            keep = 1 if set(r["cut"]) & land else HOLD_MIN  # closed: they will try to get out
+            self.closing.update({p: max(keep, self.closing.get(p, 0)) for p in r["cut"] if p not in land})
 
     def _supply_lines(self, state: dict) -> None:
         """The supply lines to the big cities. The railway provinces missing on them count as targets while
@@ -639,13 +643,19 @@ class _Field:
         stood idle there for its sake). A home province and a city we took always keep the one (home.py
         calls it back). Any other ground is left for an open province worth having: in the two Japanese
         runs he walked into 1 to 4 in a hundred of our empty provinces a day, while 13 open ones of his
-        a beat were not entered because the only division next to them had to stay."""
-        n = max(self.hold.get(q, 0), HOLD_MIN if q in self.closing else 0)
+        a beat were not entered because the only division next to them had to stay. Least of all does the
+        chain of a cut hold up the cut itself: in Japan run 3 its next province lay open from 08-16 to 09-04
+        next to an idle division that had to guard the last one; by then four divisions stood in the one behind
+        it, and the pocket (28 divisions by our count) was never closed. Of two divisions one goes on."""
         b = self.battles.get(target)
+        link = b is not None and b.trap > 0
+        n = self.hold.get(q, 0) if link else max(self.hold.get(q, 0), self.closing.get(q, 0))
         if b is not None and b.d > 0:
             return n
         if q in self.home:
             return max(n, int(any(x != target and self.seen.get(x) for x in mg.land_neighbours(q) if x in self.held)))
+        if link:
+            return max(n, int(self.present.get(q, 0) > 1))
         if n or (b is not None and not b.plain) or self.need.get(self.held.get(target), 100.0) <= LAST_PUSH:
             return n
         return int(any(x != target and self.threatens(x) for x in mg.land_neighbours(q) if x in self.held))

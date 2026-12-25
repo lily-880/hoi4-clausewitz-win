@@ -469,6 +469,25 @@ class OperationTest(unittest.TestCase):
         at = {u["unit_id"]: u["province_id"] for u in doc["world"]["own_units"]}
         self.assertLessEqual(sum(1 for r in rows if at[r["unit_id"]] == qs[0]), 3 - focus.HOLD_MIN)
 
+    def test_the_chain_does_not_hold_up_the_cut(self):
+        # Japan run 3, 1939-08-16: the next province of the cut lay open for 20 days, our division next to it guarded the last
+        q = next(q for q in ring(TARGET) if dry(q, TARGET) and any(n in BORDER and n != TARGET for n in mg.land_neighbours(q)))
+        behind = next(p for p in sorted(self.LAND) if p not in BORDER)
+        counts = {p: 9 for p in BORDER if p != TARGET}
+
+        def go(n, cut, home_ground=False):
+            doc = stand(fresh(), {q: n})
+            if home_ground:
+                doc["_home"] = {"lost": {}, "border": [q], "ground": {}, "worth": {}}
+            op = {"cut": cut, "pocket": sorted(self.LAND - {TARGET, behind})[:20], "trapped": 9.0, "days": 3.0, "defenders": 0, "score": 1.0}
+            state = {"cuts": [{"cut": [q, TARGET, behind], "pocket": op["pocket"]}]}
+            with mock.patch.object(focus.encircle, "choose", return_value=op):
+                return [r["target"] for r in focus.focus_orders(doc, state, set(), self.live(counts))[0]]
+        self.assertEqual(go(1, [TARGET, behind]), [TARGET])         # the only one goes on
+        self.assertEqual(go(2, [TARGET, behind]), [TARGET])         # of two one stays
+        self.assertEqual(go(1, [TARGET, behind], True), [])         # not from ground of our own country
+        self.assertEqual(go(1, [behind]), [])                       # and no other target takes it out of the chain
+
 
 class CallUpTest(unittest.TestCase):
     """Divisions further back are called up to the province that matters."""

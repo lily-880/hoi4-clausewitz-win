@@ -230,7 +230,11 @@ def main(argv=None) -> int:
     home: dict = {}
     try:
         import live_trial as lt0
-        spd = lt0.set_speed(a.speed_slot)
+        for _ in range(8):  # for some seconds after loading the window takes no keys (2026-12-24, short of memory)
+            spd = lt0.set_speed(a.speed_slot)
+            if spd["result"] == "OK":
+                break
+            time.sleep(5)
         if spd["result"] != "OK":
             print(json.dumps({"stop": "SPEED_NOT_SET", **spd}, ensure_ascii=False))
             return 2
