@@ -95,5 +95,37 @@ class Expand(unittest.TestCase):
         self.assertFalse(lt.MARKER.exists())
 
 
+class BeginTogetherTest(unittest.TestCase):
+    """live_trial.begin_together: the old battle must be over before the first one attacks."""
+
+    def run_group(self, answers=None, marching=(1, 2, 3)):
+        calls = []
+
+        def order(kind, unit, dest, live, check_sha):
+            calls.append((kind, unit, dest))
+            return (answers or {}).get((kind, unit), {"ok": True, "post": {}, "clock_after": {"pause": 1}})
+        group = {"target": 500, "stop": [1, 2, 3], "attack": [2, 3, 4]}
+        rows, halted = lt.begin_together(group, order=order, unit=lambda u: {"path": [500]} if u in marching else {"path": []})
+        return calls, rows, halted
+
+    def test_every_one_stops_before_the_first_one_attacks(self):
+        calls, rows, halted = self.run_group()
+        self.assertEqual(calls, [("cancel", 1, None), ("cancel", 2, None), ("cancel", 3, None),
+                                 ("attack", 2, 500), ("attack", 3, 500), ("attack", 4, 500)])
+        self.assertFalse(halted)
+        self.assertTrue(all(r["ok"] and r["together"] for r in rows))
+
+    def test_a_refused_attack_does_not_stop_the_others(self):
+        calls, rows, halted = self.run_group({("attack", 2): {"ok": False, "stop": "ISVALID_FALSE"}})
+        self.assertEqual(calls[-1], ("attack", 4, 500))
+        self.assertFalse(halted)
+        self.assertEqual([r["unit"] for r in rows if not r["ok"]], [2])
+
+    def test_a_clock_that_runs_ends_the_beat(self):
+        calls, _, halted = self.run_group({("cancel", 2): {"ok": False, "stop": None, "post": {}, "clock_after": {"pause": 0}}})
+        self.assertTrue(halted)
+        self.assertEqual(calls[-1], ("cancel", 2, None))
+
+
 if __name__ == "__main__":
     unittest.main()

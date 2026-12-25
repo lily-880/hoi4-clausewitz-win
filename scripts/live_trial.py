@@ -749,6 +749,33 @@ def _feedback(output: dict, executed: list[dict]) -> dict:
     return {"last_orders": rows, "ticks_since_issue": 1}
 
 
+def begin_together(group: dict, order=run_order, unit=None) -> tuple[list[dict], bool]:
+    """All of ours leave a battle and those of `attack` begin it anew (focus.begin_together): first every one stops,
+    only then does the first one attack. The old battle ends with the last one that leaves it, while the clock stands;
+    who attacks before that joins it as a reserve. -> (reports, must the tick stop?)"""
+    unit = unit or (lambda u: Session(check_sha=False).unit(u) or {})
+    done, unconfirmed = [], 0
+
+    def give(kind: str, u: int) -> bool:
+        nonlocal unconfirmed
+        rep = order(kind, u, group["target"] if kind == "attack" else None, live=True, check_sha=False)
+        done.append({"type": kind, "unit": u, "dest": group["target"], "ok": rep.get("ok"), "stop": rep.get("stop"),
+                     "posted": "post" in rep, "together": True})
+        if not rep.get("ok") and ("post" in rep or rep.get("stop") in (
+                "CLOCK_CHANGED_BEFORE_POST", "GATE_DID_NOT_OPEN", "PROCESS_DIED_AFTER_POST")):
+            unconfirmed += 1
+            return _must_stop(rep, unconfirmed)
+        return False
+
+    for u in dict.fromkeys(group["stop"] + group["attack"]):
+        if unit(u).get("path") and give("cancel", u):
+            return done, True
+    for u in group["attack"]:
+        if give("attack", u):
+            return done, True
+    return done, False
+
+
 def cmd_tick(args):
     import importlib
     import decide_v0
@@ -866,8 +893,19 @@ def cmd_tick(args):
             if halted:
                 tick["halted"] = "ORDER_NOT_CONFIRMED_STOPPING_TICK"
                 break
+    refused = []
+    for group in doc.get("_together") or []:
+        if errors or tick.get("halted"):
+            break
+        reports, halted = begin_together(group)
+        executed += reports
+        refused += [r for r in reports if r["type"] == "attack" and not r["ok"]]
+        if halted:
+            tick["halted"] = "ORDER_NOT_CONFIRMED_STOPPING_TICK"
     tick["executed"] = executed
-    fb = _feedback(output, executed)
+    fb = _feedback(output, [e for e in executed if "order_seq" in e])
+    fb["last_orders"] += [{"order_seq": 0, "type": "attack", "subject_ids": [r["unit"]], "accepted": False,
+                           "target_province_ids": [r["dest"]], "error": r["stop"] or "unconfirmed"} for r in refused]
     fb["last_plan_orders"] = plan_results
     FEEDBACK.write_text(json.dumps(fb, ensure_ascii=False, indent=2), encoding="utf-8")
     if args.hours and not tick.get("halted"):

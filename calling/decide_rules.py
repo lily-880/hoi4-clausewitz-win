@@ -120,6 +120,7 @@ def decide(input_doc: dict, hook=None, log_dir: Path = LOG_DIR, tag: str = "规�
     raw += more
     doctrine.save_state(res["state"])
     input_doc["_plan_orders"] = {"orders": res["plan_orders"], "view": pview}
+    input_doc["_together"] = res["state"].get("together") or []
     seq = 0
     dropped = []
     for r in raw:
@@ -151,7 +152,11 @@ def decide(input_doc: dict, hook=None, log_dir: Path = LOG_DIR, tag: str = "规�
     rec = {"at": datetime.now().isoformat(timespec="seconds"), "game": meta.get("game_time"),
            "fronts": fronts_summary(pview), "commander": hook_rec,
            "reset_tables": reset, "plan_orders": res["plan_orders"], "notes": res["notes"],
-           "unit_orders": out["orders"], "dropped": dropped, "lost_home": lost, "home": home_report, "reserve": reserve_report,
+           "unit_orders": out["orders"] + [
+               {"type": "attack", "subject": {"unit_ids": [u]}, "target_province_ids": [g["target"]], "together": True,
+                "reason": f"规则：{len(g['attack'])} 个师停手后同时重新进攻 {g['target']}（原来只有 {g['front']} 个在前排）"}
+               for g in input_doc["_together"] for u in g["attack"]],
+           "dropped": dropped, "lost_home": lost, "home": home_report, "reserve": reserve_report,
            "focus": focus_report, "front_seen": input_doc.get("_front_seen"), "front_org": input_doc.get("_front_org"),
            "enemy_divisions": enemy_divisions(input_doc, world),
            "state": {k: v for k, v in res["state"].items() if k != "events"},

@@ -35,7 +35,8 @@ run 4 (1939-09-07 .. 09-09) one enemy division attacked a province next to the c
 one tired defender and would have ended the war. The defence keeps HOLD divisions per attacker.
 
 Forts count with the game's own formula. Supply, air support and the like show in what a battle
-really took since the last beat: the measured pace corrects the estimate for that province.
+really took since the last beat: the measured pace corrects the estimate for that province. What all
+battles of the campaign took so far, by terrain, is the estimate for the next one (usual_pace).
 
 Near the end only some points are missing and not every city is needed: the cities that make them
 up soonest count more, the slowest of them most, because it decides the day of surrender (hybrid run
@@ -117,6 +118,10 @@ STALL_ORG = 30.0              # with less he is as good as beaten
 HOPELESS = 0.75               # ... and so many points of organisation left for each one of the attackers': then FORCE and
                               # more stop as well (four Japanese runs: 0 of 34 such cases were won within 8 days; with
                               # less, these and two Polish runs, 31 of 66)
+TOGETHER_SAVES = 0.5          # days a battle must become shorter when all of ours in it stop and begin anew in one hour ...
+TOGETHER_SHARE = 0.25         # ... and this part of what it would still take
+TOGETHER_COST = 0.3           # days: their way into the province begins anew as well
+TOGETHER_MOST = 60            # divisions a beat that begin anew: every one takes two orders
 REST_DAYS = 5.0               # where we broke off, nobody attacks again for so long but FORCE divisions together, and
                               # enough of them for what he has left
 HOLD = 1.5                    # divisions a defence keeps for every attacker ...
@@ -136,6 +141,8 @@ LONG_MARCH = 4                # a division the plan sends this many provinces aw
                               # what lies next to where it stands
 POST_DAYS = 5.0               # a division called up waits next to the target for the others at most this long
 PACE_LIMITS = (0.3, 2.0)      # how far the measured pace may correct the estimate
+PACE_KNOWN = 60.0             # points of organisation PACE itself counts for next to those the battles of this campaign took
+PACE_FADE = 0.99              # what they said fades with every beat: the season, supply and equipment change
 LAST_PUSH = 12.0              # this close to surrender nobody stays behind to guard ground we took
 ENDGAME_PCT = 40.0            # this close to surrender, the cities that complete it soonest ...
 FINISH = (2.0, 3.0)           # ... count this much more: the quick ones .. the one that takes longest
@@ -237,6 +244,7 @@ class _Battle:
         self.pid, self.value, self.d, self.org = pid, value, defenders, org
         self.terrain, self.width, self.fort = terrain, width, fort
         self.at: dict[int, int] = {}      # our province -> divisions attacking from there
+        self.front: dict[int, int] = {}   # ... of these in the front line, where the game tells: the others only wait
         self.wet: dict[int, bool] = {}    # our province next to it -> a river to cross
         self.speed = PACE.get(terrain or "", PACE_DEFAULT)
         self.pace = 1.0                   # measured / estimated
@@ -258,6 +266,10 @@ class _Battle:
         if extra is not None:
             at[extra] = at.get(extra, 0) + 1
         return self.strength_of(at)
+
+    def fighting(self) -> float:
+        """The strength of those who really fight: without the ones in the battle's reserve."""
+        return self.strength_of(self.front) if self.front else self.strength()
 
     def rate(self, strength: float) -> float:
         """Surrender points a day an attack of this strength is worth: the province's value over the
@@ -303,31 +315,52 @@ class _Battle:
         return max(0, self.count() - math.ceil(room) - 1)
 
 
+def usual_pace(learnt: dict, terrain: str | None) -> float:
+    """How fast battles go in this campaign, measured against PACE: `learnt` = terrain -> [organisation taken, what PACE
+    said]. Where few were fought yet, what all of them say counts more. PACE comes from German divisions in Poland, where
+    0.9 to 1.0 of it was true; for the Japanese in China it was 0.7, in the mountains 0.3 (six runs): the attacks the rules
+    began there lasted three times as long as they thought. Of those that this pace foresees to last a week or less
+    97 of 152 took their province, of those with twelve days or more 20 of 138, at two fifths of the whole effort."""
+    took, said = (sum(row[k] for row in learnt.values()) for k in (0, 1))
+    every = (took + PACE_KNOWN) / (said + PACE_KNOWN)
+    took, said = learnt.get(terrain or "") or (0.0, 0.0)
+    return min(PACE_LIMITS[1], max(PACE_LIMITS[0], (took + PACE_KNOWN * every) / (said + PACE_KNOWN)))
+
+
 def _measured(doc: dict, state: dict, battles: dict[int, _Battle], now: datetime | None) -> None:
-    """Correct each battle's pace by what it took since the last beat; leave this beat's figures
-    in the state for the next one."""
+    """Correct each battle's pace by what it took since the last beat, and what is expected of the others by what all
+    of them took; leave this beat's figures in the state for the next one."""
     old = state.get("battles") or {}
-    new = {}
+    learnt = {t: [x * PACE_FADE for x in row] for t, row in (state.get("pace") or {}).items()}
+    new, seen = {}, {}
     loss: dict[int, float] = {}
     for c in (doc.get("world") or {}).get("combats") or []:
         x = (c.get("casualties") or {}).get("enemy_org_loss")
         if c.get("province_id") in battles and x is not None:
             loss[c["province_id"]] = loss.get(c["province_id"], 0.0) + float(x)
-    for pid, b in battles.items():
-        if pid not in loss:
-            continue
-        prev = old.get(str(pid)) or {}
-        pace = prev.get("pace") or 1.0
+    for pid in loss:
+        b, prev = battles[pid], old.get(str(pid)) or {}
         try:
             days = (now - datetime.fromisoformat(prev["at"])).total_seconds() / 86400 if now else 0
         except (KeyError, TypeError, ValueError):
             days = 0
         if days >= 0.25 and loss[pid] >= prev.get("loss", 0) and (prev.get("strength") or 0) > 0:
-            seen = (loss[pid] - prev["loss"]) / days / (b.speed * prev["strength"])
-            pace = 0.5 * pace + 0.5 * min(PACE_LIMITS[1], max(PACE_LIMITS[0], seen))
+            took, said = loss[pid] - prev["loss"], days * b.speed * prev["strength"]
+            seen[pid] = took / said
+            row = learnt.setdefault(b.terrain or "", [0.0, 0.0])
+            row[0] += took
+            row[1] += said
+    state["pace"] = {t: [round(x, 1) for x in row] for t, row in learnt.items()}
+    for pid, b in battles.items():
+        b.pace = usual_pace(learnt, b.terrain)
+        if pid not in loss:
+            continue
+        pace = (old.get(str(pid)) or {}).get("pace") or b.pace
+        if pid in seen:
+            pace = 0.5 * pace + 0.5 * min(PACE_LIMITS[1], max(PACE_LIMITS[0], seen[pid]))
         b.pace = min(PACE_LIMITS[1], max(PACE_LIMITS[0], pace))
         new[str(pid)] = {"loss": round(loss[pid], 2), "at": now.isoformat() if now else None,
-                         "strength": round(b.strength(), 2), "pace": round(b.pace, 2)}
+                         "strength": round(b.fighting(), 2), "pace": round(b.pace, 2)}
     state["battles"] = new
 
 
@@ -388,6 +421,9 @@ class _Field:
         river = {p["province_id"]: p.get("has_river_crossing") or {} for p in w.get("provinces") or []}
 
         # who fights where
+        lines = (doc.get("_ext") or {}).get("combat_reserves")
+        self.lines_known = lines is not None
+        self.waiting = {u for row in (lines or {}).values() for u in row.get("attacker") or () if u in units}
         att: dict[int, set] = {}
         dfn: dict[int, set] = {}
         pinned: set = set()
@@ -471,10 +507,13 @@ class _Field:
             for u in there:
                 q = units[u].get("province_id")
                 b.at[q] = b.at.get(q, 0) + 1
+                if self.lines_known and u in (att.get(p) or ()) and u not in self.waiting:
+                    b.front[q] = b.front.get(q, 0) + 1
             self.battles[p] = b
         _measured(doc, state, self.battles, self.now)
         for b in self.battles.values():
-            b.before = b.strength()
+            b.before = b.fighting()
+        self.organisation = {uid: u.get("organization") or 0.0 for uid, u in units.items()}
         self.fighters = att
         self.might = {p: sum(units[u].get("organization") or 0.0 for u in us if u in units) for p, us in att.items()}
         self.stalled = _stalled(state, {p: self.battles[p].org for p, us in att.items() if us and p in self.battles}, self.now)
@@ -866,6 +905,58 @@ def keep_posts(f: _Field, state: dict) -> list[dict]:
     return out
 
 
+def begin_together(f: _Field, state: dict, out: list[dict]) -> list[dict]:
+    """Battles all of ours in it leave, to begin anew in one and the same hour: [{"target", "stop": those in it now,
+    "attack": those that begin}], for live_trial.begin_together. Whoever comes to a battle that goes on is put into
+    its reserve, does nothing there and does not rest; one roll of the dice an hour, about 3 in 100, lets one of all that
+    wait into the front line (hybrid run 4: 13 of 3670 division hours). There 7 to 9 divisions fought for a capital for
+    days and 19 sat behind them: 24 points of organisation a day; when the battle ended by itself and began anew, 20
+    stood in front, and they took 137 a day and lost nothing. Tried on a copy of that game: 1 in front and 5 behind;
+    stopped and sent again before the clock ran on, 10 stood in front. The orders of divisions that would only join the
+    reserve are taken out of `out`."""
+    groups, count = [], 0
+    if not f.lines_known:
+        return groups
+    rows = {r["id"]: r for rs in f.rows_at.values() for r in rs}
+    gone = {o["unit_id"] for o in out if o["type"] != "attack"} | {
+        o["unit_id"] for o in out if o["type"] == "attack" and f.attacking.get(o["unit_id"]) not in (None, o["target"])}
+    running = [p for p, us in f.fighters.items()
+               if us and p in f.battles and f.battles[p].d > 0 and str(p) not in (state.get("rest") or {})]
+    for p in sorted(running, key=lambda p: -f.battles[p].value):
+        b = f.battles[p]
+        added = [u for u in b.added]
+        stay = [u for u in f.fighters[p] if u not in gone]
+        fit = [u for u in stay + added if f.organisation.get(u, 0.0) >= MIN_ORG_WALK
+               and not ((rows.get(u) or {}).get("pinned") and p in f.raided.get(f.place[u], ()))]  # the game would refuse
+        first, more = WIDTH.get(b.terrain or "", WIDTH_DEFAULT)
+        room = first + more * (len({f.place[u] for u in fit}) - 1)
+        best, sides, width = [], set(), 0.0
+        for u in sorted(fit, key=lambda u: (b.wet.get(f.place[u], False), -(rows.get(u) or {}).get("power", 1.0) * f.organisation[u])):
+            q = f.place[u]
+            if width < room or q not in sides:  # every direction makes the front line wider
+                best.append(u)
+                sides.add(q)
+                width += b.width
+        at: dict[int, int] = {}
+        for u in best:
+            at[f.place[u]] = at.get(f.place[u], 0) + 1
+        now, then = b.days(b.fighting()), b.days(b.strength_of(at)) + TOGETHER_COST
+        if best and now - then >= max(TOGETHER_SAVES, TOGETHER_SHARE * min(now, 99.0)) and count + len(best) <= TOGETHER_MOST:
+            groups.append({"target": p, "stop": sorted(f.fighters[p]), "attack": best, "front": sum(b.front.values()),
+                           "days": [round(min(now, 99.0), 1), round(then, 1)]})
+            count += len(best)
+            f.busy.update(f.fighters[p], best)
+            b.at = at
+            (state.get("worn") or {}).pop(str(p), None)  # what the old battle took says nothing of the new one
+        elif added:
+            f.busy.difference_update(added)
+        else:
+            continue
+        out[:] = [o for o in out if not (o["type"] == "attack" and o["target"] == p and o["unit_id"] in added)]
+        b.added = [u for u in added if groups and groups[-1]["target"] == p and u in best]
+    return groups
+
+
 def break_off(f: _Field, state: dict) -> list[dict]:
     """Attacks that get nowhere with fewer than FORCE divisions, or against far more than they can wear down, and
     nobody to help them: they stop, recover and hold the line. (Japan, hybrid run 1: three divisions attacked ten in the
@@ -972,12 +1063,15 @@ def focus_orders(doc: dict, state: dict, busy: set, world=None, exclude=()) -> t
             moves += 1
             # straight into the battle when there is one or nobody to fight; else it waits next to the
             # target until there are enough of them to begin
-            way = f.route(r["q"], x) + ([p] if b.d <= 0 or b.before > 0 or chosen else [])
+            straight = b.d <= 0 or not f.lines_known and (b.before > 0 or chosen)
+            way = f.route(r["q"], x) + ([p] if straight else [])
             f.sent[str(r["id"])] = [way[-1], x, p]
             out.append({"type": "attack" if way[-1] == p else "move", "unit_id": r["id"], "target": way[-1], "way": way,
                         "reason": f"规则：向突破点 {p} 靠拢"})
     state["sent"] = f.sent
-    out += keep_posts(f, state) + break_off(f, state)
+    out += break_off(f, state)
+    state["together"] = begin_together(f, state, out)
+    out += keep_posts(f, state)
 
     report = []
     for p, b in battles.items():

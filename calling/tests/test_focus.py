@@ -306,6 +306,23 @@ class FocusTest(unittest.TestCase):
         later["world"]["combats"][0]["casualties"]["enemy_org_loss"] = 3.5  # half a point in a day: very slow
         self.run_focus(later, self.only(TARGET), state=state)
         self.assertLess(state["battles"][str(TARGET)]["pace"], 0.7)
+        took, said = state["pace"][mg.terrain(TARGET)]  # ... and is remembered for the battles to come
+        self.assertAlmostEqual(took, 0.5)
+        self.assertGreater(said, 3.0)
+
+    def test_the_pace_of_this_campaign_is_learnt_by_terrain(self):
+        self.assertEqual(focus.usual_pace({}, "plains"), 1.0)
+        learnt = {"mountain": [100.0, 300.0], "plains": [300.0, 300.0]}  # the Japanese in China
+        self.assertLess(focus.usual_pace(learnt, "mountain"), 0.45)
+        self.assertGreater(focus.usual_pace(learnt, "plains"), 0.9)
+        self.assertTrue(0.6 < focus.usual_pace(learnt, "hills") < 0.8)  # nothing known of it: what all battles say
+        self.assertEqual(focus.usual_pace({"urban": [0.0, 1e4]}, "urban"), focus.PACE_LIMITS[0])
+
+    def test_no_attack_where_battles_are_known_to_take_too_long(self):
+        q = next(q for q in ring(TARGET) if dry(q, TARGET))
+        sent = lambda state: sum(1 for r in self.run_focus(stand(fresh(), {q: 14}), self.only(TARGET), state=state)[0] if r["target"] == TARGET)
+        self.assertGreater(sent({}), 0)
+        self.assertEqual(sent({"pace": {mg.terrain(TARGET): [30.0, 300.0]}}), 0)
 
     def test_the_second_row_moves_up_behind_a_valuable_target(self):
         own = {p["province_id"] for p in BASE["world"]["provinces"]
@@ -839,6 +856,84 @@ class SpareLineTest(unittest.TestCase):
                  {"path": [3], "plan_id": 3}]
         self.assertEqual(doctrine._spare_line(lines, {"target": 1})["plan_id"], 2)
         self.assertEqual(doctrine._spare_line(lines[:1], {"target": 1})["plan_id"], 1)
+
+
+class TogetherTest(unittest.TestCase):
+    """Who comes to a battle that goes on only waits in its reserve: all begin anew in one hour."""
+    run_focus, only = FocusTest.run_focus, FocusTest.only
+
+    def siege(self, front: int, waiting: int, others: int = 0):
+        q = next(q for q in ring(TARGET) if dry(q, TARGET))
+        doc = stand(fresh(), {q: front + waiting + others})
+        ids = [u["unit_id"] for u in doc["world"]["own_units"]]
+        doc["world"]["combats"] = [{"combat_id": 7, "province_id": TARGET, "attacker_unit_ids": ids[:front + waiting],
+                                    "defender_unit_ids": [90001], "casualties": {"enemy_org_loss": 3.0}}]
+        doc["_ext"]["combat_reserves"] = {"7": {"attacker": ids[front:front + waiting], "defender": []}}
+        return doc, ids
+
+    def test_the_reserve_does_not_count_as_fighting(self):
+        doc, _ = self.siege(1, 2)
+        f = focus._Field(doc, {}, set(), FakeLive(self.only(TARGET)), ())
+        b = f.battles[TARGET]
+        self.assertAlmostEqual(b.fighting() * 3, b.strength())
+        self.assertAlmostEqual(b.before, b.fighting())
+
+    def test_all_begin_anew_when_most_of_them_only_wait(self):
+        doc, ids = self.siege(1, 3)
+        state: dict = {"worn": {str(TARGET): [["1939-08-10T12:00:00", 60.0]]}}
+        rows, _ = self.run_focus(doc, self.only(TARGET), state=state)
+        group, = state["together"]
+        self.assertEqual((group["target"], group["stop"], sorted(group["attack"])), (TARGET, sorted(ids), sorted(ids)))
+        self.assertGreater(group["days"][0], group["days"][1])
+        self.assertFalse([r for r in rows if r["target"] == TARGET])  # no order besides, it would end in the reserve
+        self.assertNotIn(str(TARGET), state["worn"])
+
+    def test_nobody_begins_anew_when_all_fight_or_nothing_is_known(self):
+        for front, waiting in ((4, 0), (4, 0)):
+            doc, _ = self.siege(front, waiting)
+            state: dict = {}
+            self.run_focus(doc, self.only(TARGET), state=state)
+            self.assertEqual(state["together"], [])
+        doc, _ = self.siege(1, 3)
+        del doc["_ext"]["combat_reserves"]  # a capture from before this was read
+        self.run_focus(doc, self.only(TARGET), state=state)
+        self.assertEqual(state["together"], [])
+
+    def test_divisions_that_would_join_the_battle_begin_it_anew_with_the_others(self):
+        doc, ids = self.siege(1, 0, others=4)
+        state: dict = {}
+        rows, _ = self.run_focus(doc, self.only(TARGET), state=state)
+        group, = state["together"]
+        self.assertEqual(group["stop"], ids[:1])
+        self.assertGreater(len(group["attack"]), 2)
+        self.assertIn(ids[0], group["attack"])
+        self.assertFalse([r for r in rows if r["type"] == "attack" and r["target"] == TARGET])
+
+    def test_worn_out_ones_leave_the_battle_and_rest(self):
+        doc, ids = self.siege(1, 3)
+        doc["world"]["own_units"][0]["organization"] = 5.0
+        state: dict = {}
+        self.run_focus(doc, self.only(TARGET), state=state)
+        group, = state["together"]
+        self.assertIn(ids[0], group["stop"])
+        self.assertNotIn(ids[0], group["attack"])
+
+    def test_who_is_attacked_from_there_does_not_attack_it(self):
+        doc, ids = self.siege(1, 3)
+        q = doc["world"]["own_units"][0]["province_id"]
+        doc["world"]["visible_units"].append({"unit_id": 90001, "province_id": TARGET, "organization": 30.0})
+        doc["world"]["combats"].append({"combat_id": 8, "province_id": q, "attacker_unit_ids": [90001], "defender_unit_ids": ids[:1]})
+        state: dict = {}
+        self.run_focus(doc, self.only(TARGET), state=state)
+        group, = state["together"]
+        self.assertEqual((group["stop"], sorted(group["attack"])), (sorted(ids), sorted(ids[1:])))
+
+    def test_a_battle_nearly_won_goes_on(self):
+        doc, _ = self.siege(2, 2)
+        with mock.patch.object(focus.doctrine, "front_org", lambda doc, world, tag: {TARGET: 4.0} if tag == "POL" else {}):
+            state: dict = {}
+            self.run_focus(doc, self.only(TARGET), state=state)
+        self.assertEqual(state["together"], [])
 
 
 if __name__ == "__main__":

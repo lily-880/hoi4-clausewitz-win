@@ -329,16 +329,19 @@ def _capture_once():
         skipped_non_land = 0
         skipped_odd_handles = 0
         combats = []
+        combat_reserves = {}  # combat id -> who only waits in its reserve: neither fights nor rests, and is let into
+                              # the front line by chance, one division of all in about 30 to 50 hours
         own_ids_ = {u['unit_id'] for u in first['world']['own_units']}
         for cp in loaded.array(gs + 0x268, 4096):
             if not is_land_combat(cp):
                 skipped_non_land += 1
                 continue
             sp = cp + 0x10
-            sides = {}
+            sides, waiting = {}, {}
             for name, off in (('attacker_unit_ids', 0x18), ('defender_unit_ids', 0x20)):
                 bp = loaded.q(sp + off)
                 loaded.require(bp, 'CLandCombatant')
+                waiting[name[:8]] = [loaded.i(up + 0x1c) for up in loaded.array(bp + 0x100, 4096)]
                 ids = []
                 for up in loaded.array(bp + 0x20, 4096):
                     loaded.require(up, 'CArmy')
@@ -356,6 +359,7 @@ def _capture_once():
             if loaded.i(sp + 8) != 62:
                 raise ObservationError('unexpected land combat handle')
             combats.append({'combat_id': loaded.i(sp + 0xc), 'province_id': loaded.i(province + 0xa4), **sides})
+            combat_reserves[str(loaded.i(sp + 0xc))] = waiting
         own_set = {u['unit_id'] for u in first['world']['own_units']}
         side_damage = {}
         for cp in loaded.array(gs + 0x268, 4096):
@@ -758,6 +762,7 @@ def _capture_once():
                     own_watch.append(pid_)
                     own_watch_detail[pid_] = facing_tags
         commander_ext = {
+            'combat_reserves': combat_reserves,
             'own_border': [{'province_id': k, **v} for k, v in sorted(own_border.items())],
             'enemy_border': [dict({'province_id': k, 'controller': {'index': v, 'tag': tag_of(v)}},
                                   **enemy_terrain.get(k, {}))
