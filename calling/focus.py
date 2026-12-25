@@ -124,7 +124,9 @@ MIN_STEP = 0.4                # divisions' worth of pace the next division must 
 NEW_DIRECTION = 0.3           # a new direction also makes room for the next divisions
 MAX_ORDERS = 42               # orders per beat, all targets together
 MAX_MOVES = 16                # of these at most this many moves from the second row
-LONG_MARCH = 4                # a division with this many provinces still to go is left to its march
+LONG_MARCH = 4                # a division the plan sends this many provinces away is called nowhere else; it may attack
+                              # what lies next to where it stands
+POST_DAYS = 5.0               # a division called up waits next to the target for the others at most this long
 PACE_LIMITS = (0.3, 2.0)      # how far the measured pace may correct the estimate
 LAST_PUSH = 12.0              # this close to surrender nobody stays behind to guard ground we took
 ENDGAME_PCT = 40.0            # this close to surrender, the cities that complete it soonest ...
@@ -395,6 +397,7 @@ class _Field:
         self.attacking = {u: p for p, us in att.items() for u in us}
         self.fought = {p for p, us in att.items() if us}  # enemy stacks that defend themselves against us
         self.place = {uid: u.get("province_id") for uid, u in units.items()}
+        self.routes = {uid: (u.get("order") or {}).get("path_province_ids") or [] for uid, u in units.items()}
         self.seen = doctrine.all_seen(doc, world)
         for pid, us in dfn.items():
             self.seen[pid] = max(self.seen.get(pid, 0), len(us))
@@ -407,6 +410,10 @@ class _Field:
         walking: set = set()
         sent = state.get("sent") or {}    # division -> [the end of its way, our province next to the target, target]
         self.goal = {int(u): s[2] for u, s in sent.items()}
+        # called up and there, waiting for the others: division -> [our province next to the target, target, since]
+        self.posts: dict[str, list] = {}
+        posts = {u: v for u, v in (state.get("posts") or {}).items()
+                 if self.now is None or self.now - datetime.fromisoformat(v[2]) <= timedelta(days=POST_DAYS)}
         heading: dict[int, set] = {}  # divisions on the march into an enemy province, no battle yet
         for uid, u in units.items():
             q = u.get("province_id")
@@ -419,6 +426,10 @@ class _Field:
                 to = to if end in held else end
                 self.coming[to] = self.coming.get(to, 0) + 1
                 walking.add(uid)
+                continue
+            x, goal, since = posts.get(str(uid)) or (to, self.goal.get(uid), self.now.isoformat() if self.now else None)
+            if q == x and goal in held and route[-1:] != [goal] and uid not in self.attacking and since:
+                self.posts[str(uid)] = [x, goal, since]  # wherever the battle plan wants it now
             elif route and route[-1] in held and uid not in self.attacking:
                 heading.setdefault(route[-1], set()).add(uid)
         self.sent = {str(uid): sent[str(uid)] for uid in walking}
@@ -469,15 +480,20 @@ class _Field:
             if q is None or q in held or q in guarded or (uid in busy and uid not in posted) or uid in barred:
                 continue
             org = u.get("organization") or 0
-            if org < MIN_ORG_WALK or len((u.get("order") or {}).get("path_province_ids") or []) >= LONG_MARCH:
+            order = u.get("order") or {}
+            passing = str(uid) not in self.posts and len(order.get("path_province_ids") or []) >= LONG_MARCH
+            if org < MIN_ORG_WALK or passing and (order.get("type") == "strategic_redeploy" or str(uid) in (state.get("reserve") or {})):
                 continue
             self.rows_at.setdefault(q, []).append({
                 "id": uid, "q": q, "from": self.attacking.get(uid), "org": org, "pinned": uid in pinned,
+                "settled": passing or str(uid) in self.posts,  # on a long march for the plan, or waiting for others: it is
+                                                               # called nowhere else
+                "passing": passing,
                 "tired": org < MIN_ORG,  # only good for walking into empty ground
                 "guard": uid in posted,
                 "fast": cv.unit_kind(u) in ("armor", "motorized"), "speed": home.march_speed(u), "power": power(u)})
         for rows in self.rows_at.values():
-            rows.sort(key=lambda r: (r["from"] is not None, r["pinned"], -r["power"], -r["org"]))
+            rows.sort(key=lambda r: (r["from"] is not None, r["passing"], r["pinned"], -r["power"], -r["org"]))
 
         # what each enemy province next to us is worth
         self.cities = [(k["province_id"], float(k.get("surrender_gain_pct") or k.get("victory_points") or 0),
@@ -626,7 +642,7 @@ class _Field:
         for x in b.wet:
             for q, (d, _) in (self.way(x, max(most.values())) if x not in self.foreign else {x: (0.0, x)}).items():
                 for r in self.rows_at.get(q) or []:
-                    if d <= r["speed"] * most[r["fast"]] and not (r["tired"] and b.d > 0):
+                    if d <= r["speed"] * most[r["fast"]] and not (r["tired"] and b.d > 0) and (q == x or not r["settled"]):
                         out.setdefault(r["id"], (r, {}))[1][x] = d / r["speed"]
         self.calls[key] = out
         return out
@@ -816,6 +832,25 @@ class _Field:
                    self.delay(b) + (b.org / (b.speed * b.pace * FORCE) if b.d else DAYS_IN))
 
 
+def keep_posts(f: _Field, state: dict) -> list[dict]:
+    """Divisions called up that are next to their target while others are still on their way: they wait there. The
+    battle plan sends whoever stands idle somewhere else (rules run 7, 1939-09-04..09: 18 divisions were called to a
+    city three provinces off, they came one by one, each was sent back by the plan before the next was there, and two
+    of them attacked). A march that is stopped stays stopped until the next beat (66 of 66 in our records)."""
+    out, posts = [], {}
+    coming = {p for *_, p in f.sent.values()}
+    for u, (x, p, since) in sorted(f.posts.items()):
+        uid = int(u)
+        if uid in f.busy or p not in coming:
+            continue  # it has an order; or nobody else comes, then it is as free as any other
+        posts[u] = [x, p, since]
+        if f.routes.get(uid):
+            f.busy.add(uid)
+            out.append({"type": "cancel", "unit_id": uid, "reason": f"规则：在 {x} 等其他师到齐，再进攻 {p}"})
+    state["posts"] = posts
+    return out
+
+
 def break_off(f: _Field, state: dict) -> list[dict]:
     """Attacks that get nowhere with fewer than FORCE divisions and nobody to help them: they stop, recover and hold
     the line. Not where the plans rush: they would send the divisions in again at once. A careful plan does so here
@@ -921,7 +956,7 @@ def focus_orders(doc: dict, state: dict, busy: set, world=None, exclude=()) -> t
             out.append({"type": "attack" if way[-1] == p else "move", "unit_id": r["id"], "target": way[-1], "way": way,
                         "reason": f"规则：向突破点 {p} 靠拢"})
     state["sent"] = f.sent
-    out += break_off(f, state)
+    out += keep_posts(f, state) + break_off(f, state)
 
     report = []
     for p, b in battles.items():

@@ -38,6 +38,7 @@ OUT = ROOT / "research" / "claude_live"
 PROGRESS = OUT / "loop_progress.jsonl"
 STATUS = OUT / "loop_status.json"
 STOP = OUT / "STOP"
+RETRIES = 3  # see tries_again
 WATCHDOG_S = 240
 
 
@@ -170,6 +171,20 @@ def beat_hours(a, clock: dict, soon: bool = False) -> int:
     return a.event_hours if soon else a.hours
 
 
+def tries_again(row: dict, failed: int) -> bool:
+    """A beat that failed is tried again, RETRIES times in a row: a reading the capture does not accept, a key the
+    window dropped. In a long war one such beat must not end the campaign. What the safety checks halted stays halted."""
+    return bool(row["error"]) and not row["halted"] and failed < RETRIES
+
+
+def play_on(lt) -> bool:
+    """An hour of the game, paused again: what the capture stumbled over is often gone with the next hour."""
+    try:
+        return lt.run_hours(1).get("pause") in ("OK", "ALREADY")
+    except Exception:  # the game is closed, no window
+        return False
+
+
 def note_home(home: dict, row: dict) -> None:
     """Keep account of the provinces of our own country the enemy held during the run: none may be lost
     (the player's hard rule), so a run is judged by this as much as by the day the enemy surrenders."""
@@ -227,6 +242,7 @@ def main(argv=None) -> int:
     scores: dict = {}  # target -> between which two readings it gave up
     prev_ext = None
     prev_measured = None
+    failed = 0  # beats in a row that failed
     home: dict = {}
     try:
         import live_trial as lt0
@@ -322,8 +338,12 @@ def main(argv=None) -> int:
                 STATUS.write_text(json.dumps({"last": row, "score": score, "paused_for_key_moment": moments, "home_lost": home},
                                              ensure_ascii=False, indent=2), encoding="utf-8")
                 break  # game stays paused so the user can save this position
+            if tries_again(row, failed) and not STOP.exists() and play_on(lt0):
+                failed += 1
+                continue
             if row["error"] or row["halted"] or clock.get("pause") != 1:
                 break  # anything unexpected: stop and let a human/Claude look
+            failed = 0
             if STOP.exists():
                 break
     finally:

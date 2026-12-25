@@ -53,6 +53,21 @@ class HomeTest(unittest.TestCase):
                                 "7": {"victory_points": 0, "since": "d3", "beats": 2, "until": "d5"}})
 
 
+class RetryTest(unittest.TestCase):
+    def test_a_failed_beat_is_tried_again_a_few_times(self):
+        row = {"error": "ObservationError: ...", "halted": None}
+        self.assertEqual([loop.tries_again(row, n) for n in range(loop.RETRIES + 1)], [True] * loop.RETRIES + [False])
+        self.assertFalse(loop.tries_again({"error": None, "halted": None}, 0))
+        self.assertFalse(loop.tries_again({"error": "x", "halted": "home"}, 0))
+
+    def test_an_hour_of_the_game_in_between(self):
+        for lt, want in ((mock.Mock(run_hours=mock.Mock(return_value={"pause": "OK"})), True),
+                         (mock.Mock(run_hours=mock.Mock(return_value={"pause": "FAILED"})), False),
+                         (mock.Mock(run_hours=mock.Mock(side_effect=RuntimeError("no game"))), False)):
+            self.assertEqual(loop.play_on(lt), want)
+            lt.run_hours.assert_called_once_with(1)
+
+
 class FinishTest(unittest.TestCase):
     CLOCK = {"ui_date": "1939-09-10", "ui_hour": 17, "pause": 1}
 

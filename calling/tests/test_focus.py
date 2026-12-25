@@ -384,6 +384,30 @@ class FocusTest(unittest.TestCase):
         rows, _ = self.run_focus(copy.deepcopy(doc), self.only(TARGET))  # held: no attack with them
         self.assertEqual([r for r in rows if r["target"] == TARGET], [])
 
+    def test_a_division_passing_by_takes_what_lies_next_to_it(self):
+        # Japan run 5, 1939-09-06..15: two provinces short of a surrender, empty ones next to a division on its way elsewhere
+        q = next(q for q in ring(TARGET) if dry(q, TARGET))
+        doc = stand(fresh(), {q: 1})
+        u, counts = doc["world"]["own_units"][0], {p: 9 for p in BORDER if p != TARGET}
+        gone = lambda state=None: [(r["type"], r["target"]) for r in self.run_focus(copy.deepcopy(doc), counts, state=state)[0]]
+        u["order"] = {"type": "unknown", "path_province_ids": [1, 2, 3, 4, 5][:focus.LONG_MARCH]}
+        self.assertEqual(gone(), [("attack", TARGET)])
+        self.assertEqual(gone({"reserve": {str(u["unit_id"]): [1, "1939-08-14T12:00:00"]}}), [])  # sent to another front
+        u["order"]["type"] = "strategic_redeploy"
+        self.assertEqual(gone(), [])
+
+    def test_a_division_passing_by_is_not_called_elsewhere(self):
+        own = {b["province_id"] for b in BASE["_ext"]["own_border"]} | {u["province_id"] for u in BASE["world"]["own_units"]}
+        back = next(p for q in ring(TARGET) for p in mg.land_neighbours(q)
+                    if p in own and TARGET not in mg.land_neighbours(p) and p not in BORDER)
+        doc = EndgameTest.near_the_end(self, 4.0)
+        stand(doc, {back: 6})
+        counts = {p: 9 for p in BORDER if p != TARGET}
+        self.assertTrue(self.run_focus(copy.deepcopy(doc), counts)[0])
+        for u in doc["world"]["own_units"]:
+            u["order"] = {"type": "unknown", "path_province_ids": [1, 2, 3, 4, 5]}
+        self.assertEqual(self.run_focus(copy.deepcopy(doc), counts)[0], [])
+
     def test_who_has_to_stay_behind(self):
         # one of ours next to an empty province and to an enemy stack
         q, empty, other = next((q, a, b) for a in BORDER if worth(a) >= focus.EMPTY_VALUE for q in ring(a)
@@ -576,6 +600,40 @@ class CallUpTest(unittest.TestCase):
             self.assertEqual((r["type"], r["target"], r["way"][-1]), ("attack" if begun else "move", end, end))
             self.assertEqual(end, self.target if begun else x)
             self.assertIn(self.target, mg.land_neighbours(x))
+
+    def test_who_arrives_first_waits_for_the_others(self):
+        doc, state = self.doc(True), {}
+        doc["world"]["own_units"][0]["organization"] = 5.0  # the one next to the target cannot begin
+        live = self.Live({**self.counts, self.target: 1})
+        focus.focus_orders(copy.deepcopy(doc), state, set(), live)
+        called = [int(u) for u, (end, x, p) in state["sent"].items() if p == self.target]
+        self.assertGreaterEqual(len(called), focus.FORCE)
+        units = {u["unit_id"]: u for u in doc["world"]["own_units"]}
+        for i, uid in enumerate(called):  # one is there and the battle plan wants it elsewhere; the others are still walking
+            there = state["sent"][str(uid)][1]
+            if i == 0:
+                units[uid].update(province_id=there, order={"path_province_ids": [self.mid, 1, 2, 3, 4]})
+            else:
+                units[uid].update(province_id=self.mid, order={"path_province_ids": [there]})
+        rows, _ = focus.focus_orders(copy.deepcopy(doc), state, set(), live)
+        self.assertEqual([(r["type"], r["unit_id"]) for r in rows], [("cancel", called[0])])
+        self.assertEqual({u: v[:2] for u, v in state["posts"].items()}, {str(called[0]): [there, self.target]})
+        units[called[0]]["order"] = {}
+        rows, _ = focus.focus_orders(copy.deepcopy(doc), state, set(), live)
+        self.assertEqual((rows, list(state["posts"])), ([], [str(called[0])]))  # it stands: nothing to stop
+        alone = copy.deepcopy(state)
+        alone["sent"] = {}
+        for uid in called[1:]:
+            units[uid]["order"] = {}
+            units[uid]["organization"] = 5.0
+        units[called[0]]["order"] = {"path_province_ids": [self.mid, 1, 2, 3, 4]}
+        rows, _ = focus.focus_orders(copy.deepcopy(doc), alone, set(), live)
+        self.assertEqual((rows, alone["posts"]), ([], {}))  # nobody comes any more: it is as free as any other
+        for uid in called[1:]:  # the others are there, wherever the plan wants them: they begin together
+            units[uid].update(province_id=there, organization=70.0, order={"path_province_ids": [self.mid, 1, 2, 3, 4]})
+        rows, _ = focus.focus_orders(copy.deepcopy(doc), state, set(), live)
+        self.assertEqual({(r["type"], r["target"], r["unit_id"]) for r in rows}, {("attack", self.target, u) for u in called})
+        self.assertEqual(state["posts"], {})
 
     def test_an_order_from_the_battle_plan_is_no_reason_to_leave_it_walking(self):
         doc = self.doc(True)

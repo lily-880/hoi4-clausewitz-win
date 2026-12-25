@@ -5,7 +5,8 @@ untouched). Differences, all recorded in evidence['tolerant_omissions']:
   * a division whose max HP no longer equals the sum of its loaded battalions
     keeps all other readings; only strength.max is omitted;
   * templates with support companies no longer abort the capture; support
-    companies are simply not listed in template.battalions.
+    companies are simply not listed in template.battalions;
+  * a leader whose army is gone counts as one without an army (see _leaders).
 Consistency checks (anything "changed during capture") still raise; capture()
 retries those a few times while the game is paused.
 Read-only: no Post, no writes, no save access.
@@ -29,6 +30,30 @@ def _scenario() -> dict:
     import scenario
     return scenario.load()
 
+def _leaders(r, country, notes: list):
+    """own_leaders of the sealed module, but a leader that names an army that is gone has none. The game removes an
+    army with its last division, and until the clock runs on its leader still names it (rule run in Japan,
+    1939-10-15: a guard army had just been emptied, the whole capture failed and the campaign stopped there)."""
+    import input_loaded_fields as fields
+    from input_observation import ObservationError
+    sealed = fields.assigned_to_from_handle
+
+    def assigned(reader, c, typ, iid):
+        try:
+            return sealed(reader, c, typ, iid)
+        except ObservationError as e:
+            if 'did not resolve' not in str(e):
+                raise
+            notes.append([typ, iid])
+            return None
+    fields.assigned_to_from_handle = assigned
+    try:
+        leaders, evidence = fields.own_leaders(r, country)
+    finally:
+        fields.assigned_to_from_handle = sealed
+    return [{k: v for k, v in x.items() if k != 'assigned_to' or v} for x in leaders], evidence
+
+
 def _capture_once():
     os.environ['CLAUSEWITZ_ALLOW_POST']='0'
     os.environ['CLAUSEWITZ_ALLOW_WRITE']='0'
@@ -39,7 +64,7 @@ def _capture_once():
     from live_observation import observe_own_divisions,unit_blockers
     from input_observation import ObservationError
     import map_geometry as mg
-    from input_loaded_fields import LoadedReader,battalion_width,own_leaders,infrastructure,country_tag,victory_points,unit_current_manpower,country_available_manpower,unit_hp,own_equipment_stockpile,resolve_building_templates,province_fort_level,province_land_neighbors,province_adjacencies,own_reinforcement_requests,official_country_equipment_need_components
+    from input_loaded_fields import LoadedReader,battalion_width,infrastructure,country_tag,victory_points,unit_current_manpower,country_available_manpower,unit_hp,own_equipment_stockpile,resolve_building_templates,province_fort_level,province_land_neighbors,province_adjacencies,own_reinforcement_requests,official_country_equipment_need_components
     profile=json.loads((HERE/'tables/offsets_input_windows_1.19.5.json').read_text(encoding='utf-8-sig'))
     p=Proc(find_pid('hoi4.exe'))
     try:
@@ -110,7 +135,8 @@ def _capture_once():
         building_templates,building_definition_evidence=resolve_building_templates(loaded,p.base)
         fort_evidence=[]
         manpower_evidence=[];hp_evidence=[]
-        leaders,leader_evidence=own_leaders(loaded,co)
+        gone_armies=[]
+        leaders,leader_evidence=_leaders(loaded,co,gone_armies)
         # Restricted proof: only regions explicitly registered to this country.
         # No inference of controller/owner from a division's nationality.
         area_memberships={};area_headers=[];area_lists=[]
@@ -765,7 +791,7 @@ def _capture_once():
                             'visible_units_collection':{'scope':'opponents in our own active combats only','rows':visible_evidence},
                             'units_in_transit_province_pair_differs':transit_units,
                             'non_land_combats_skipped':skipped_non_land,
-                            'tolerant_omissions':{'strength_max_units':omitted_max,'templates':template_notes},
+                            'tolerant_omissions':{'strength_max_units':omitted_max,'templates':template_notes,'leaders_of_gone_armies':gone_armies},
                             'registered_self_provinces':{k:len(v) for k,v in area_memberships.items()},
                             'province_relation_scope':'only current country registrations; no contested ownership contrast accepted',
                             'combats_array':_pdx_array(p,gs+0x268),
