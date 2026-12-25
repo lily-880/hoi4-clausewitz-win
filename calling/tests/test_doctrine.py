@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "calling"), str(ROOT / "scripts")]
 
 import doctrine  # noqa: E402
+import orbat  # noqa: E402
 import staff  # noqa: E402
 
 
@@ -169,6 +170,38 @@ class OpeningTest(unittest.TestCase):
         self.bars = {9: [], 8: []}
         self.orders()
         self.assertEqual([n["force_ratio"]["ratio"] for n in self.notes if "force_ratio" in n], [round(42 / 40, 2), 0.5])
+
+
+class FrontTest(unittest.TestCase):
+    """Where a front can be drawn, and against whom an army turns when its enemy is out of reach."""
+
+    def test_the_part_of_a_common_front_that_faces_one_of_the_enemies(self):
+        t, f = True, False
+        self.assertEqual(orbat.facing([f, t, f, f, t, f, f, f, t]), [f, t, t, t, t, f, f, f, t])
+        row = {"controllers": ["AAA"] * 6 + ["SUB"] * 2 + ["AAA"] * 2, "facing": [t] * 3 + [f] * 2 + [t] * 5}
+        self.assertEqual(orbat.own_facing(row, "AAA"), (0, 30000))
+        self.assertEqual(orbat.own_facing(dict(row, facing=None), "AAA"), (0, 60000))
+        self.assertIsNone(orbat.own_facing(dict(row, facing=[f] * 6 + [t] * 2 + [f] * 2), "AAA"))  # on the subject's ground
+
+    def test_a_border_on_foreign_ground_only_is_no_front(self):
+        side = lambda p, foe, friend=None: {"province_id": p, "enemy_neighbors": [foe], "friendly_controller": friend}
+        doc = {"_ext": {"own_border": [side(1, 11), side(2, 11, "SUB"), side(3, 12, "SUB")],
+                        "enemy_border": [{"province_id": 11, "controller": {"tag": "BBB"}}, {"province_id": 12, "controller": {"tag": "CCC"}}]},
+               "world": {"own_units": []}}
+        self.assertEqual([(s["enemy"], s["own"]) for s in staff.sections(doc)], [("BBB", 1), ("CCC", 0)])
+        self.assertEqual([s["enemy"] for s in staff.fronts(doc)], ["BBB"])
+        doc["_ext"]["own_border"][0]["friendly_controller"] = "SUB"
+        self.assertEqual([s["enemy"] for s in staff.fronts(doc)], ["BBB", "CCC"])  # sent abroad: better than none
+
+    def test_an_army_whose_enemy_gave_up_turns_to_the_nearest(self):
+        secs = [{"key": "BBB/0", "enemy": "BBB", "role": "offensive"}, {"key": "CCC/0", "enemy": "CCC", "role": "offensive"}]
+        doc = {"world": {"own_units": [{"unit_id": i, "province_id": 5, "formation": {"army_id": 7}} for i in (1, 2)]}}
+        state = {"by_leader": {"3": {"role": "offensive", "enemy": "DDD"}}}
+        pview = {"armies": [{"army_id": 7, "leader_id": 3, "fronts": []}]}
+        with mock.patch.object(staff, "fronts", lambda doc: secs), mock.patch.object(doctrine, "attack_targets", lambda doc: ["BBB", "CCC"]), \
+                mock.patch.object(staff, "distance_to", lambda s, p: {"BBB/0": 9.0, "CCC/0": 2.0}[s["key"]]):
+            self.assertEqual(doctrine.formation_table(doc, pview, state)[7]["enemy"], "CCC")
+        self.assertEqual(state["by_leader"]["3"]["enemy"], "CCC")  # and stays with him
 
 
 class NewArmyTest(unittest.TestCase):

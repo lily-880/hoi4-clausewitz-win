@@ -213,17 +213,23 @@ class Session:
         """Index of the country whose CControllerArea list (+0x548) holds the
         province's controller area (CProvince+0xD0). None if not found."""
         prov = self.province_ptr(province_id)
-        if not prov:
-            return None
-        area = self.q(prov + 0xD0)
-        for idx, co in enumerate(self.countries()):
-            if not is_ptr(co):
-                continue
-            data, cap, size = struct.unpack("<QII", self.p.read(co + 0x548, 16))
-            if 0 < size <= cap <= 4096 and is_ptr(data):
-                if area in {self.q(data + 8 * j) for j in range(size)}:
-                    return idx
-        return None
+        return self._area_owners().get(self.q(prov + 0xD0)) if prov else None
+
+    def _area_owners(self) -> dict[int, int]:
+        """Controller area -> country index. All lists are read at once (country by country for every single
+        province a look at the plans took a second) and again when they are two seconds old."""
+        at, owners = getattr(self, "_areas_read", (0.0, {}))
+        if time.time() - at > 2.0:
+            owners = {}
+            for idx, co in enumerate(self.countries()):
+                if not is_ptr(co):
+                    continue
+                data, cap, size = struct.unpack("<QII", self.p.read(co + 0x548, 16))
+                if 0 < size <= cap <= 4096 and is_ptr(data):
+                    for area in struct.unpack("<" + "Q" * size, self.p.read(data, 8 * size)):
+                        owners.setdefault(area, idx)
+            self._areas_read = (time.time(), owners)
+        return owners
 
     def at_war_with(self, target_index: int) -> bool | None:
         """Native getter 0x748400 (t225, named TRIGGER_HAS_WAR_WITH):

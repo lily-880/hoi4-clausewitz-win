@@ -74,6 +74,7 @@ def sections(doc: dict) -> list[dict]:
     at war) or "home_defense" (a likely enemy, or an enemy that is not a primary target, on the
     home region). Neutral borders are left out (no garrison needed)."""
     out = []
+    foreign = {b["province_id"] for b in (doc.get("_ext") or {}).get("own_border") or [] if b.get("friendly_controller")}
     for s in cv.border_sections(doc):
         if s["role"] == "neutral_no_garrison_needed":
             continue
@@ -81,10 +82,20 @@ def sections(doc: dict) -> list[dict]:
         tag = str(s["enemy"]).split("(")[0]
         row = {"key": f"{tag}/{s['region']}", "enemy": tag, "region": s["region"], "role": s["role"],
                "provinces": provs, "divisions_now": s["divisions"], "at_war": "(" not in str(s["enemy"])}
+        row["own"] = sum(1 for p in provs if p not in foreign)
         row["centre"] = mg.centre(provs)
         row["axis"] = _axis(provs)
         out.append(row)
     return out
+
+
+def fronts(doc: dict) -> list[dict]:
+    """The sections an army can have a front on: those with ground of our own in them. A border that runs on
+    an ally's or a subject's ground from end to end has none (the game refuses it: Japan facing Xinjiang from
+    Mengjiang, 2026-12-24); the divisions there belong to the nearest front and may still attack from where
+    they stand. With no ground of our own at any enemy (a force sent abroad): all sections."""
+    rows = sections(doc)
+    return [s for s in rows if s.get("own", 1)] or rows
 
 
 def _axis(provs: list[int]) -> tuple[float, float]:

@@ -348,7 +348,7 @@ def view(doc: dict, session=None) -> dict:
             free_by_pos = {}
         for tag, rows in fs.items():
             for r in rows:
-                own = orbat.own_range(r["controllers"], me) if me else None
+                own = orbat.own_facing(r, me) if me else None
                 foreign = sorted({c for c in r["controllers"] if c and c != me})
                 sections.setdefault(tag, []).append({
                     "section": r["section"], "provinces": len(r["provinces"]),
@@ -615,6 +615,12 @@ def _remember_front(army_id: int, spec: dict) -> None:
     FRONTS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def _own_provinces(row: dict, me: str | None) -> int:
+    """Provinces of a front section that are ours and stand against its enemy."""
+    f = row.get("facing") or [True] * len(row["controllers"])
+    return sum(1 for c, x in zip(row["controllers"], f) if x and c == me)
+
+
 def place_front(s, army_id: int, enemy: str, section, range_pct, unit_ids, live=True, remember=False) -> dict:
     """Front line on one section of the border with `enemy`. Default section: the one with the most
     of our own provinces; default range: our own territory only (no allied / neutral stretch)."""
@@ -641,14 +647,14 @@ def place_front(s, army_id: int, enemy: str, section, range_pct, unit_ids, live=
                 except Exception:
                     pass
             near[r_["section"]] = sum(1 for h in here if h in prov)
-        row = max(rows, key=lambda r_: (near.get(r_["section"], 0), sum(1 for c in r_["controllers"] if c == me)))
+        row = max(rows, key=lambda r_: (near.get(r_["section"], 0), _own_provinces(r_, me)))
     elif section is None:
-        row = max(rows, key=lambda r: sum(1 for c in r["controllers"] if c == me))
+        row = max(rows, key=lambda r: _own_provinces(r, me))
     else:
         row = next((r for r in rows if r["section"] == section), None)
         if row is None:
             return {"ok": False, "stop": "没有这个前线段"}
-    own = orbat.own_range(row["controllers"], me)
+    own = orbat.own_facing(row, me)
     if own is None:
         return {"ok": False, "stop": "这一段前线不在本国领土上，不画"}
     rng = own

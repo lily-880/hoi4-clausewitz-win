@@ -383,25 +383,56 @@ def appoint(leader_id: int, group_id: int, live=True) -> dict:
 def front_sections(session) -> dict:
     """Border fronts by opposing country, split into sections (CFront +0x58 -> CFrontSection;
     section number at +0x8 is what COrderNewRootCommand +0x50 selects; +0x30 = our-side
-    provinces in front order, the order the 0..100000 range runs along).
-    {tag: [{"front_id", "section", "provinces": [...], "controllers": [...]}]}"""
+    provinces in front order, the order the 0..100000 range runs along). A front faces all enemies that
+    fight on one side, listed at +0x38 (Japan's against China: six countries): each of them gets the
+    sections it touches, "facing" tells which of their provinces stand against it.
+    {tag: [{"front_id", "section", "provinces": [...], "controllers": [...], "facing": [...] or None}]}"""
+    import map_geometry as mg
     r = Reader(session)
     out = {}
+    holder: dict[int, int | None] = {}
+
+    def controller(pid: int):
+        if pid not in holder:
+            holder[pid] = session.controller_of(pid)
+        return holder[pid]
     for tp in r.arr(session.country + 0x168, 64)[:1]:
         for fp in r.arr(tp + 0x50, 256):
             d, c, n = struct.unpack("<QII", session.p.read(fp + 0x38, 16))
             if not n:
                 continue
-            tag = session.tag(session.u32(d))
+            foes = {session.u32(d + 4 * k) for k in range(min(n, 64))}
             for sp in r.arr(fp + 0x58, 64):
                 provs = [session.u32(x + 0xA4) for x in r.arr(sp + 0x30, 5000) if _ptr(x)]
                 ctrl = []
                 for pid in provs:
-                    ci = session.controller_of(pid)
+                    ci = controller(pid)
                     ctrl.append(session.tag(ci) if ci is not None else None)
-                out.setdefault(tag, []).append({"front_id": r.handle(fp)[1], "section": session.u32(sp + 0x8),
-                                                "provinces": provs, "controllers": ctrl})
+                row = {"front_id": r.handle(fp)[1], "section": session.u32(sp + 0x8), "provinces": provs, "controllers": ctrl}
+                if len(foes) == 1:
+                    out.setdefault(session.tag(*foes), []).append(dict(row, facing=None))
+                    continue
+                next_to = [{controller(x) for x in mg.land_neighbours(p)} for p in provs]
+                for foe in foes:
+                    f = facing([foe in x for x in next_to])
+                    if any(f):
+                        out.setdefault(session.tag(foe), []).append(dict(row, facing=f))
     return out
+
+
+def facing(touches: list[bool], gap: int = 2) -> list[bool]:
+    """The provinces of a section that stand against one enemy: those touching his ground and the few between them."""
+    out, at = list(touches), [i for i, t in enumerate(touches) if t]
+    for a, b in zip(at, at[1:]):
+        if b - a <= gap + 1:
+            out[a:b] = [True] * (b - a)
+    return out
+
+
+def own_facing(row: dict, me: str) -> tuple[int, int] | None:
+    """The longest run of our own provinces in a section that stand against its enemy, as a 0..100000 range."""
+    f = row.get("facing") or [True] * len(row["controllers"])
+    return own_range([c if x else None for c, x in zip(row["controllers"], f)], me)
 
 
 def own_range(controllers: list, me: str) -> tuple[int, int] | None:

@@ -122,11 +122,22 @@ def formation_table(doc: dict, pview: dict, state: dict) -> dict[int, dict]:
         remembered = json.loads(po.FRONTS_FILE.read_text(encoding="utf-8")).get("armies", {})
     except (OSError, ValueError, AttributeError):
         remembered = {}
-    secs = staff.sections(doc)
+    secs = staff.fronts(doc)
     units = staff.own_divisions(doc)
-    targets = attack_targets(doc)
+    attacked = {s["enemy"] for s in secs if s["role"] == "offensive"} & set(attack_targets(doc))
     guards = guard_army(doc, state)
     out = {}
+
+    def nearest(ids, among):
+        """The section most of these divisions stand closest to."""
+        near = {}
+        for i in ids:
+            pid = (units.get(i) or {}).get("province_id")
+            s_ = min(among, key=lambda s: staff.distance_to(s, pid), default=None) if pid is not None else None
+            if s_:
+                near[s_["key"]] = near.get(s_["key"], 0) + 1
+        return next(s for s in secs if s["key"] == max(near, key=near.get)) if near else None
+
     groups = {g["army_group_id"]: g for g in pview.get("army_groups", [])}
     for f in list(pview.get("armies", [])) + list(groups.values()):
         fid = f["army_id"]
@@ -142,22 +153,15 @@ def formation_table(doc: dict, pview: dict, state: dict) -> dict[int, dict]:
         if fid == guards and not is_group:
             role, enemy = "guard", None
         elif role is None or enemy is None:
-            # where its divisions stand
-            near = {}
-            for i in ids:
-                pid = (units.get(i) or {}).get("province_id")
-                if pid is None:
-                    continue
-                s_ = min(secs, key=lambda s: staff.distance_to(s, pid), default=None)
-                if s_:
-                    near[s_["key"]] = near.get(s_["key"], 0) + 1
-            if near:
-                key = max(near, key=near.get)
-                s_ = next(s for s in secs if s["key"] == key)
+            s_ = nearest(ids, secs)  # where its divisions stand
+            if s_:
                 role = role or ("offensive" if s_["role"] == "offensive" else "defensive")
                 enemy = enemy or s_["enemy"]
-        if role == "offensive" and enemy not in targets and targets:
-            enemy = targets[0]
+        if role == "offensive" and enemy not in attacked and attacked:
+            # he gave up, or our border with him is gone: the army turns to the enemy nearest to it
+            enemy = (nearest(ids, [s for s in secs if s["role"] == "offensive" and s["enemy"] in attacked]) or {}).get("enemy")
+            if info.get("enemy") and enemy:
+                info["enemy"] = enemy  # and stays with him
         out[fid] = {"id": fid, "is_group": is_group, "name": f.get("name"), "leader_id": f.get("leader_id"),
                     "leader_rank": f.get("leader_rank"), "role": role or "offensive", "enemy": enemy,
                     "unit_ids": ids, "fronts": f.get("fronts") or [], "execution_type": f.get("execution_type"),
@@ -225,7 +229,7 @@ def plan_holder(f: dict, table: dict) -> bool:
 def opening(doc: dict, pview: dict, world, state: dict, notes: list) -> list[dict]:
     """Order of battle from scratch: every division to the border section it stands at, armies
     of neighbours, army groups under field marshals, fronts, deep arrows, execution, air."""
-    secs = staff.sections(doc)
+    secs = staff.fronts(doc)
     free = staff.free_division_ids(doc, pview)
     if not secs or not free:
         return []
@@ -821,7 +825,7 @@ def _new_armies(doc, pview, table, world, state, notes) -> list[dict]:
     free = staff.free_division_ids(doc, pview)
     if len(free) < NEW_ARMY_MIN:
         return []
-    secs = staff.sections(doc)
+    secs = staff.fronts(doc)
     if not secs:
         return []
     # divisions standing on a short home-defense section stay there (the hard rule)
