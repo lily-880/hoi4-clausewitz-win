@@ -3,12 +3,13 @@
 
     python -I scripts/play_runs.py runs.txt
 
-One game per line:  <name> <decider> <save without .hoi4> <beats> [<scenario>] [tables=<folder>]
+One game per line:  <name> <decider> <save without .hoi4> <beats> [<scenario>] [tag=<country>] [tables=<folder>]
 
     rules9   decide_rules   CC_GER_1939_08_14_base    80
     japan7   decide_rules   CC_JAP_1939_08_14_start   72   jap_1939_08
 
-`tables` goes on with an earlier run: army_fronts.json and rules_state.json are taken from that folder first.
+`tag` plays another country than the one the save was made with. `tables` goes on with an earlier run:
+army_fronts.json and rules_state.json are taken from that folder first.
 Lines may be added while it runs. research/claude_live/HOLD stops it between two games, research/claude_live/STOP
 ends the game in progress (commander_loop.py). The results of a game go to research/claude_live/runs/<name>/:
 rows.jsonl (its lines of loop_progress.jsonl), out.txt (what the loop printed) and the state tables at the end.
@@ -43,12 +44,12 @@ def parse(line: str) -> dict | None:
         return None
     if len(words) < 4 or not words[3].isdigit():
         raise ValueError(f"a line needs name, decider, save and beats: {line.strip()!r}")
-    more = [w for w in words[4:] if not w.startswith("tables=")]
-    if len(more) > 1:
-        raise ValueError(f"more than one scenario: {line.strip()!r}")
-    tables = [w.split("=", 1)[1] for w in words[4:] if w.startswith("tables=")]
+    said = dict(w.split("=", 1) for w in words[4:] if "=" in w)
+    more = [w for w in words[4:] if "=" not in w]
+    if len(more) > 1 or set(said) - {"tables", "tag"}:
+        raise ValueError(f"more than one scenario or an unknown word: {line.strip()!r}")
     return {"name": words[0], "decider": words[1], "save": words[2], "beats": int(words[3]),
-            "scenario": more[0] if more else None, "tables": tables[0] if tables else None}
+            "scenario": more[0] if more else None, "tables": said.get("tables"), "tag": said.get("tag")}
 
 
 def loop_arguments(run: dict) -> list[str]:
@@ -76,11 +77,13 @@ def until(ready, seconds: float, pause: float = 3.0) -> bool:
     return False
 
 
-def loaded() -> bool:
+def loaded(tag: str | None = None) -> bool:
     import live_trial as lt
+    from world_live import LiveWorld
 
-    c = lt.Session(check_sha=False).clock()
-    return bool(c.get("ui_date")) and c.get("pause") == 1
+    s = lt.Session(check_sha=False)
+    c = s.clock()
+    return bool(c.get("ui_date")) and c.get("pause") == 1 and tag in (None, LiveWorld(s).tag(s.player.get("player_index")))
 
 
 def play(run: dict) -> str:
@@ -88,10 +91,11 @@ def play(run: dict) -> str:
         return "没有这个存档"
     folder = RUNS / run["name"]
     folder.mkdir(parents=True, exist_ok=True)
-    launch = subprocess.Popen([sys.executable, "-I", str(ROOT / "scripts" / "game_ui.py"), "launch-bg", "--save", run["save"]],
+    launch = subprocess.Popen([sys.executable, "-I", str(ROOT / "scripts" / "game_ui.py"), "launch-bg", "--save", run["save"],
+                               *(["--tag", run["tag"]] if run["tag"] else [])],
                               cwd=str(ROOT), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(10)
-    if not until(lambda: games() == 1, CLOSING_S) or not until(loaded, LOADING_S):
+    if not until(lambda: games() == 1, CLOSING_S) or not until(lambda: loaded(run["tag"]), LOADING_S):
         return "读档失败"
     if run["tables"]:
         for f in STATE[:2]:
@@ -122,7 +126,8 @@ def main() -> int:
             return 0
         run = runs[done]
         print(f"{datetime.now():%H:%M:%S} 开始 {run['name']}（{run['save']}，{run['decider']}）")
-        print(f"{datetime.now():%H:%M:%S} 结束 {run['name']}：{play(run)}")
+        result = play(run)
+        print(f"{datetime.now():%H:%M:%S} 结束 {run['name']}：{result}")
         done += 1
 
 

@@ -28,9 +28,14 @@ class LineTest(unittest.TestCase):
             self.assertEqual((r["scenario"], r["tables"]), ("jap_1939_08", "a/b"))
             self.assertEqual(pr.loop_arguments(r)[-2:], ["--scenario", "jap_1939_08"])
 
+    def test_another_country_of_the_same_save(self):
+        r = pr.parse("poland decide_rules CC_base 150 pol_1939_08 tag=POL")
+        self.assertEqual((r["scenario"], r["tag"], r["tables"]), ("pol_1939_08", "POL", None))
+        self.assertIsNone(pr.parse("rules9 decide_rules CC_base 80")["tag"])
+
     def test_empty_lines_and_mistakes(self):
         self.assertEqual([pr.parse(x) for x in ("", "   ", "# later: rules10")], [None] * 3)
-        for bad in ("rules9 decide_rules CC_base", "rules9 decide_rules CC_base many", "a b c 5 one two"):
+        for bad in ("rules9 decide_rules CC_base", "rules9 decide_rules CC_base many", "a b c 5 one two", "a b c 5 country=POL"):
             self.assertRaises(ValueError, pr.parse, bad)
 
 

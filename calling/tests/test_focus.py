@@ -320,7 +320,7 @@ class FocusTest(unittest.TestCase):
 
     def test_no_attack_where_battles_are_known_to_take_too_long(self):
         q = next(q for q in ring(TARGET) if dry(q, TARGET))
-        sent = lambda state: sum(1 for r in self.run_focus(stand(fresh(), {q: 14}), self.only(TARGET), state=state)[0] if r["target"] == TARGET)
+        sent = lambda state: sum(1 for r in self.run_focus(stand(fresh(), {q: 2}), self.only(TARGET), state=state)[0] if r["target"] == TARGET)
         self.assertGreater(sent({}), 0)
         self.assertEqual(sent({"pace": {mg.terrain(TARGET): [30.0, 300.0]}}), 0)
 
@@ -875,8 +875,20 @@ class TogetherTest(unittest.TestCase):
         doc, _ = self.siege(1, 2)
         f = focus._Field(doc, {}, set(), FakeLive(self.only(TARGET)), ())
         b = f.battles[TARGET]
-        self.assertAlmostEqual(b.fighting() * 3, b.strength())
+        self.assertEqual((b.fighting(), b.strength()), (focus.massed(1, 1), focus.massed(3, 1)))
         self.assertAlmostEqual(b.before, b.fighting())
+
+    def test_his_divisions_in_front_share_what_they_parry(self):
+        self.assertEqual(focus.massed(2, 1), 2)
+        self.assertGreater(focus.massed(6, 1), 2 * focus.massed(3, 1))  # twice as many take more than twice as much
+        self.assertEqual(focus.massed(6, 3), 6)
+        doc, _ = self.siege(6, 0)
+        doc["world"]["visible_units"] += [{"unit_id": u, "province_id": TARGET, "organization": 40.0} for u in (90002, 90003)]
+        doc["world"]["combats"][0]["defender_unit_ids"] = [90001, 90002, 90003]
+        doc["_ext"]["combat_reserves"]["7"]["defender"] = [90002, 90003]
+        f = focus._Field(doc, {}, set(), FakeLive(self.only(TARGET, n=3)), ())
+        self.assertEqual(f.battles[TARGET].facing, 1)
+        self.assertGreater(f.battles[TARGET].fighting(), f.battles[TARGET].strength())  # begun anew all three stand in front
 
     def test_all_begin_anew_when_most_of_them_only_wait(self):
         doc, ids = self.siege(1, 3)

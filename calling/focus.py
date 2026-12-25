@@ -79,6 +79,13 @@ RIVER_DEFAULT = 0.5
 # but not for the last one; the game's sum would come to nothing against level 7 and more, so much is left at least
 FORT = 0.15
 FORT_LEFT = 0.1
+# What his divisions in front parry is shared by all who attack them: one attack in ten hits up to there, four in ten
+# beyond it (defines: BASE_CHANCE_TO_AVOID_HIT, CHANCE_TO_AVOID_HIT_AT_NO_DEF). The front lines of two runs, read every
+# few hours (1282 stretches of battle, 155 days): with fewer than 3 of ours against one a division took 3.0 points of
+# organisation a day, with 3 to 6 against one 5.5, with more 6. It did not show before, when those that only waited in
+# the reserve were counted as well. These two numbers fit best together with PACE as it was
+PARRIES = 2.0                 # divisions' worth of attack one defender in front parries
+BEYOND = 3.0                  # what goes beyond counts so many times
 # (width of the first direction, width each further one adds): common/terrain/00_terrain.txt
 WIDTH = {"plains": (70, 35), "desert": (70, 35), "forest": (60, 30), "jungle": (60, 30), "hills": (70, 35),
          "mountain": (50, 25), "marsh": (50, 25), "urban": (80, 40)}
@@ -193,6 +200,11 @@ def front_strength(dry: int, wet: int, directions: int, terrain: str | None, wid
     return left * (d + RIVER.get(terrain or "", RIVER_DEFAULT) * min(float(wet), room - d))
 
 
+def massed(strength: float, defenders: float) -> float:
+    """What an attack takes, in divisions that hit as rarely as one alone against one defender does."""
+    return strength + (BEYOND - 1.0) * max(0.0, strength - PARRIES * defenders)
+
+
 def missing(surrender: dict) -> float:
     """Points to go until this enemy surrenders. Counted in provinces where the capture has them: the percentage is
     rounded (Japan against Guangxi, 1939-09-21: 100.0 % for a week, one province short, and nobody hurried)."""
@@ -245,6 +257,7 @@ class _Battle:
         self.terrain, self.width, self.fort = terrain, width, fort
         self.at: dict[int, int] = {}      # our province -> divisions attacking from there
         self.front: dict[int, int] = {}   # ... of these in the front line, where the game tells: the others only wait
+        self.facing: int | None = None    # his divisions in front in the battle that goes on
         self.wet: dict[int, bool] = {}    # our province next to it -> a river to cross
         self.speed = PACE.get(terrain or "", PACE_DEFAULT)
         self.pace = 1.0                   # measured / estimated
@@ -256,10 +269,14 @@ class _Battle:
         self.plain = False                # nobody defends it and it is worth little: one division that is free
         self.trap = 0.0                   # what the cut (encircle.py) adds to its value
 
-    def strength_of(self, at: dict[int, int]) -> float:
+    def strength_of(self, at: dict[int, int], facing: int | None = None) -> float:
+        """What an attack by these takes (massed); `facing`: his divisions in front, else as many as there is room for."""
         dry = sum(n for q, n in at.items() if not self.wet.get(q))
         wet = sum(n for q, n in at.items() if self.wet.get(q))
-        return front_strength(dry, wet, sum(1 for n in at.values() if n > 0), self.terrain, self.width, self.fort)
+        sides = sum(1 for n in at.values() if n > 0)
+        first, more = WIDTH.get(self.terrain or "", WIDTH_DEFAULT)
+        his = facing if facing is not None else min(self.d, math.ceil((first + more * max(0, sides - 1)) / DIVISION_WIDTH))
+        return massed(front_strength(dry, wet, sides, self.terrain, self.width, self.fort), his)
 
     def strength(self, extra: int | None = None) -> float:
         at = dict(self.at)
@@ -269,7 +286,7 @@ class _Battle:
 
     def fighting(self) -> float:
         """The strength of those who really fight: without the ones in the battle's reserve."""
-        return self.strength_of(self.front) if self.front else self.strength()
+        return self.strength_of(self.front, self.facing) if self.front else self.strength()
 
     def rate(self, strength: float) -> float:
         """Surrender points a day an attack of this strength is worth: the province's value over the
@@ -424,6 +441,7 @@ class _Field:
         lines = (doc.get("_ext") or {}).get("combat_reserves")
         self.lines_known = lines is not None
         self.waiting = {u for row in (lines or {}).values() for u in row.get("attacker") or () if u in units}
+        behind = {u for row in (lines or {}).values() for u in row.get("defender") or ()}  # his that wait
         att: dict[int, set] = {}
         dfn: dict[int, set] = {}
         pinned: set = set()
@@ -509,6 +527,8 @@ class _Field:
                 b.at[q] = b.at.get(q, 0) + 1
                 if self.lines_known and u in (att.get(p) or ()) and u not in self.waiting:
                     b.front[q] = b.front.get(q, 0) + 1
+            if b.front:
+                b.facing = max(1, len(dfn[p] - behind))
             self.battles[p] = b
         _measured(doc, state, self.battles, self.now)
         for b in self.battles.values():
@@ -881,7 +901,7 @@ class _Field:
         if not b.d and not any(self.present.get(q) for q in b.wet):
             return DAYS_THERE + DAYS_IN  # it stands open, nobody of ours is there yet
         return min(self.reinforce(b)[3], b.days(),
-                   self.delay(b) + (b.org / (b.speed * b.pace * FORCE) if b.d else DAYS_IN))
+                   self.delay(b) + (b.org / (b.speed * b.pace * massed(FORCE, min(b.d, FORCE))) if b.d else DAYS_IN))
 
 
 def keep_posts(f: _Field, state: dict) -> list[dict]:
@@ -911,7 +931,7 @@ def begin_together(f: _Field, state: dict, out: list[dict]) -> list[dict]:
     its reserve, does nothing there and does not rest; one roll of the dice an hour, about 3 in 100, lets one of all that
     wait into the front line (hybrid run 4: 13 of 3670 division hours). There 7 to 9 divisions fought for a capital for
     days and 19 sat behind them: 24 points of organisation a day; when the battle ended by itself and began anew, 20
-    stood in front, and they took 137 a day and lost nothing. Tried on a copy of that game: 1 in front and 5 behind;
+    stood in front, and they took 122 a day and lost nearly nothing. Tried on a copy of that game: 1 in front and 5 behind;
     stopped and sent again before the clock ran on, 10 stood in front. The orders of divisions that would only join the
     reserve are taken out of `out`."""
     groups, count = [], 0
