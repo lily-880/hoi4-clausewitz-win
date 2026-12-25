@@ -38,6 +38,7 @@ def _capture_once():
     from handle import resolve_handle
     from live_observation import observe_own_divisions,unit_blockers
     from input_observation import ObservationError
+    import map_geometry as mg
     from input_loaded_fields import LoadedReader,battalion_width,own_leaders,infrastructure,country_tag,victory_points,unit_current_manpower,country_available_manpower,unit_hp,own_equipment_stockpile,resolve_building_templates,province_fort_level,province_land_neighbors,province_adjacencies,own_reinforcement_requests,official_country_equipment_need_components
     profile=json.loads((HERE/'tables/offsets_input_windows_1.19.5.json').read_text(encoding='utf-8-sig'))
     p=Proc(find_pid('hoi4.exe'))
@@ -484,7 +485,7 @@ def _capture_once():
             out_ = []
             for k in range(dn):
                 nid, typ = struct.unpack_from('<II', rows, k * 0x30 + 8)
-                if typ in (0, 2, 3):
+                if typ in (0, 2, 3) and not mg.is_lake(nid):  # a lake hangs on the land around it like land
                     out_.append(nid)
                     if typ in (2, 3):
                         river_pairs.setdefault(pp_, set()).add(nid)

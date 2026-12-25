@@ -92,7 +92,7 @@ def grab_orders(doc: dict, state: dict, busy: set, world=None) -> list[dict]:
     defending = {u for c in w.get("combats") or [] for u in c.get("defender_unit_ids") or []}
     # provinces of our own country next to the enemy (home.py; the capture's owner is not reliable in a game
     # loaded in the middle of a war)
-    home = set(doc["_home"]["border"]) if doc.get("_home") else {
+    home = set(doc["_home"]["border"]) | set(doc["_home"].get("cities") or []) if doc.get("_home") else {
         p["province_id"] for p in w.get("provinces") or [] if (p.get("owner") or {}).get("index") == me}
     by_prov: dict[int, list[dict]] = {}
     for u in w.get("own_units") or []:

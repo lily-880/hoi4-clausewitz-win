@@ -10,6 +10,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "calling"), str(ROOT / "scripts")]
@@ -346,7 +347,25 @@ class FocusTest(unittest.TestCase):
         counts.pop(far)
         rows, _ = self.run_focus(stand(fresh(), {q: 8}), counts)
         mine = [r for r in rows if r["target"] == far]
-        self.assertEqual(len(mine), 2 if worth(far) >= focus.EMPTY_VALUE else 0)
+        self.assertEqual(len(mine), 2 if worth(far) >= focus.EMPTY_VALUE else 1)
+
+    def test_plain_empty_ground_is_taken_by_divisions_with_nothing_better_to_do(self):
+        # Japan in China, 1939-08: 21 undefended provinces next to our divisions, beat after beat
+        q, empty, held = next((q, a, b) for a in BORDER for q in ring(a) for b in BORDER if b != a and q in ring(b))
+        doc = stand(fresh(), {q: 3})
+        ids = [u["unit_id"] for u in doc["world"]["own_units"]]
+        attack = lambda n: [{"province_id": held, "attacker_unit_ids": ids, "defender_unit_ids": list(range(90001, 90001 + n)),
+                             "casualties": {"enemy_org_loss": 1.0}}]
+        counts = {p: 9 for p in BORDER if p != empty}
+
+        def went(d, c):
+            with mock.patch.object(focus, "EMPTY_VALUE", 1e9):  # every province counts as plain ground
+                return sum(r["target"] == empty for r in self.run_focus(copy.deepcopy(d), c)[0])
+        self.assertEqual(went(doc, counts), 1)                      # idle: one of them
+        doc["world"]["combats"] = attack(9)
+        self.assertEqual(went(doc, counts), 1)                      # all in a hopeless battle: one leaves it
+        doc["world"]["combats"] = attack(1)
+        self.assertEqual(went(doc, {**counts, held: 1}), 0)         # a battle that gets somewhere is not left for it
 
     def test_a_tired_division_is_good_enough_for_an_empty_city(self):
         # rules run 5, 1939-09-05: 4.8 points missing, an empty city worth 2.6 with one division next to it, organisation 39

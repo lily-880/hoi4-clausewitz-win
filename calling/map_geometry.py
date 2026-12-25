@@ -65,9 +65,10 @@ def build(game_dir: Path = GAME_DIR) -> dict:
             ab.sort(axis=1)
             for x_, y_ in np.unique(ab, axis=0).tolist():
                 pairs.add((x_, y_))
+    closed = impassable(game_dir)
     for x_, y_ in pairs:
         ra, rb = rows.get(x_), rows.get(y_)
-        if ra and rb and str(ra[0]) in out and str(rb[0]) in out:
+        if ra and rb and str(ra[0]) in out and str(rb[0]) in out and frozenset((ra[0], rb[0])) not in closed:
             out[str(ra[0])][5].append(rb[0])
             out[str(rb[0])][5].append(ra[0])
     for v in out.values():
@@ -76,6 +77,16 @@ def build(game_dir: Path = GAME_DIR) -> dict:
                       "neighbours = touching pixels)",
             "width": w, "height": h, "fields": ["x", "y", "terrain", "type", "pixels", "neighbours"],
             "provinces": out}
+
+
+def impassable(game_dir: Path = GAME_DIR) -> set[frozenset]:
+    """Pairs of provinces that touch and cannot be crossed (map/adjacencies.csv)."""
+    out = set()
+    for line in (game_dir / "map" / "adjacencies.csv").read_text(encoding="utf-8", errors="replace").splitlines():
+        a, b, kind = (line.split(";") + ["", "", ""])[:3]
+        if kind == "impassable" and a.isdigit() and b.isdigit():
+            out.add(frozenset((int(a), int(b))))
+    return out
 
 
 def build_supply(game_dir: Path = GAME_DIR) -> dict:
@@ -135,6 +146,13 @@ def terrain(pid: int) -> str | None:
 def is_land(pid: int) -> bool:
     row = table().get(str(pid))
     return bool(row) and row[3] == "land"
+
+
+def is_lake(pid: int) -> bool:
+    """Nobody can walk there, though the game lists a lake like land among the neighbours and gives it to the
+    country around it (Japan in China, 1939-08: an "enemy province without defenders" for 40 beats)."""
+    row = table().get(str(pid))
+    return bool(row) and row[3] == "lake"
 
 
 def neighbours(pid: int) -> list[int]:

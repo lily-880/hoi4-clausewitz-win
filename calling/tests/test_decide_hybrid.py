@@ -120,7 +120,7 @@ class Hybrid(unittest.TestCase):
         doc, pview = load("mid_0911")
         doctrine.STATE_FILE.unlink(missing_ok=True)
         rules = doctrine.decide(doc, pview, FakeWorld(doc), {}, state=slow_state(doc))
-        self.assertEqual(rec["plan_orders"], rules["plan_orders"])
+        self.assertEqual([o for o in rec["plan_orders"] if "守备军" not in o["reason"]], rules["plan_orders"])
         self.assertEqual(rec["assault_report"], [])  # no assault: only the model orders one
         self.assertTrue(all(r["reason"].startswith("规则：") for r in rec["unit_rows"]))
 
@@ -189,7 +189,7 @@ class Hybrid(unittest.TestCase):
         doctrine.STATE_FILE.unlink(missing_ok=True)
         doc2, pview = load("mid_0911")
         rules = doctrine.decide(doc2, pview, FakeWorld(doc2), {}, state=slow_state(doc2))
-        self.assertEqual(rec["plan_orders"], rules["plan_orders"])
+        self.assertEqual([o for o in rec["plan_orders"] if "守备军" not in o["reason"]], rules["plan_orders"])
 
     def beat_with_cuts(self, kind, state=None):
         """One beat in which the model takes the first option of this kind in the encirclement question."""

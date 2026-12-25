@@ -19,6 +19,9 @@ anybody at home.
                days away if need be. So are they to a guard that is attacked by more than it can hold.
              A march gets its whole way over our own ground (`way`): the route the game finds by itself takes
              no notice of enemies, and a division sent one province at a time waits for a beat in each.
+             Cities taken from the enemy are guarded like home ground, after it: in the war against China
+             (1939-09-05) a detached army marched on from the port it lived on, a city of 10 victory points, and
+             left nobody there; an enemy division walked in, his surrender went back from 72.6 to 67.2 %.
 
 Generic: any country, any enemy we are at war with; borders that armies of ours defend (staff.sections,
 role home_defense) are left to these armies. Enemy divisions are counted as a player sees them."""
@@ -36,6 +39,8 @@ import staff
 
 GUARD_SHARE = 0.12    # at most this share of our divisions stands guard ...
 GUARD_MIN = 4         # ... but so many may in any case
+CITY = 3              # victory points of a city taken from the enemy that gets a guard; attacked, it is relieved ...
+CITY_RELIEF = 5       # ... from this many on
 GUARD_H = 72.0        # hours' march a guard is called from
 KEEP_H = 24.0         # a guard stays this long after the danger is over
 RELIEF_H = 120.0      # hours' march divisions are called from to lost or attacked home ground
@@ -73,8 +78,9 @@ def _hours(u: dict, way: list[int]) -> float:
 # ------------------------------------------------------------------ what is lost, what is in danger
 def survey(doc: dict, world=None) -> dict:
     """doc["_home"]: `lost` (home province in enemy hands -> {"enemy", "victory_points"}), `border` (our home
-    provinces next to enemy ground), `ground` (enemy province -> country, all that hangs together with the
-    border). Cities among the lost ones are taken off topology.key_targets."""
+    provinces next to enemy ground), `cities` (those we took from the enemy, next to his ground), `ground` (enemy
+    province -> country, all that hangs together with the border). Cities among the lost ones are taken off
+    topology.key_targets."""
     ext, w = doc.get("_ext") or {}, doc.get("world") or {}
     me = (doc.get("meta") or {}).get("player_country") or {}
     rows = {p["province_id"]: p for p in w.get("provinces") or []}
@@ -102,9 +108,11 @@ def survey(doc: dict, world=None) -> dict:
     lost = {p: {"enemy": tag, "victory_points": worth.get(p, 0)} for p, tag in ground.items() if ours(p)}
     if top.get("key_targets"):
         top["key_targets"] = [k for k in top["key_targets"] if k["province_id"] not in lost]
-    border = [b["province_id"] for b in ext.get("own_border") or []
-              if not b.get("friendly_controller") and ours(b["province_id"])]
-    doc["_home"] = {"lost": lost, "border": border, "ground": ground, "worth": {p: worth.get(p, 0) for p in border}}
+    held = [b["province_id"] for b in ext.get("own_border") or [] if not b.get("friendly_controller")]
+    border = [p for p in held if ours(p)]
+    cities = [p for p in held if p not in border and worth.get(p, 0) >= CITY]
+    doc["_home"] = {"lost": lost, "border": border, "cities": cities, "ground": ground,
+                    "worth": {p: worth.get(p, 0) for p in border + cities}}
     return doc["_home"]
 
 
@@ -273,8 +281,10 @@ def orders(doc: dict, state: dict, busy: set, world=None, exclude=(), pview: dic
         coming = [int(u) for u, (to, y) in relief.items() if y == x and int(u) not in there]
         if not all(q in defended for q in ring):
             calls.append((x, [x] if x in straight else ring, want - len(there) - len(coming), MIN_ORG if n else MIN_ORG_WALK))
+    cities = [p for p in home.get("cities") or [] if p not in defended]
+    dear = set(home["border"]) | {p for p in cities if home["worth"].get(p, 0) >= CITY_RELIEF}
     for q, n in g.attackers.items():  # home ground under attack by more than those in it can hold
-        if q in home["border"] and q not in defended:
+        if q in dear and q not in defended:
             coming = sum(1 for to, y in relief.values() if y == q)
             calls.append((q, [q], math.ceil(HOLD * n) - len(g.at.get(q, [])) - coming, MIN_ORG_NEXT))
     for uid, (to, x) in list(relief.items()):  # on their way: let them go on
@@ -299,7 +309,7 @@ def orders(doc: dict, state: dict, busy: set, world=None, exclude=(), pview: dic
                 called.append(uid)
 
     # ---- guards: who stays, which provinces stand open, who goes there
-    danger = {q: g.danger(q) for q in home["border"] if q not in defended}
+    danger = {q: g.danger(q) for q in home["border"] + cities if q not in defended}
     stamp = g.now.isoformat() if g.now else None
     for uid, (q, needed) in list(at.items()):
         if int(uid) not in g.units or not g.mine(q):
@@ -318,7 +328,7 @@ def orders(doc: dict, state: dict, busy: set, world=None, exclude=(), pview: dic
         return q in arriving or any(row[0] == q for row in at.values()) or any(stays(u) for u in g.at.get(q, []))
 
     open_ = [q for q, d in danger.items() if any(d) and not stands(q)]
-    open_.sort(key=lambda q: (danger[q][0] == 0, -home["worth"].get(q, 0), -danger[q][0], -danger[q][1], q))
+    open_.sort(key=lambda q: (q in cities, danger[q][0] == 0, -home["worth"].get(q, 0), -danger[q][0], -danger[q][1], q))
     limit = max(GUARD_MIN, round(GUARD_SHARE * len(g.units))) - len(at)
     pairs = []
     for k, q in enumerate(open_[:max(0, limit)]):
@@ -342,7 +352,7 @@ def orders(doc: dict, state: dict, busy: set, world=None, exclude=(), pview: dic
             busy.add(uid)
     without = [q for q in open_ if q not in found]
     for uid, (q, _) in list(at.items()):
-        if not send(int(uid), q, f"规则：守备本土省份 {q}（旁边有敌军）"):
+        if not send(int(uid), q, f"规则：守备{'城市' if q in cities else '本土省份'} {q}（旁边有敌军）"):
             at.pop(uid)  # cut off from there
 
     told = {r["unit_id"] for r in out}

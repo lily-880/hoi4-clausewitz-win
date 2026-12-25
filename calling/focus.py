@@ -81,7 +81,9 @@ WIDTH_DEFAULT = (70, 35)
 DIVISION_WIDTH = 18.0         # when a division's template is unknown
 DEFENDER_ORG = 47.0           # organisation of a defender we cannot read (the average at a front)
 EMPTY_WANT = 2                # divisions sent into a province without defenders ...
-EMPTY_VALUE = 0.8             # ... when it is worth this much (the plan walks into the others)
+EMPTY_VALUE = 0.8             # ... when it is worth this much; into any other one that has nothing better to do.
+                              # The plan walks into those only along its arrow: on a wide, thinly held front (Japan in
+                              # China, 1939-08) 21 of them stood open next to our divisions beat after beat, for days
 MIN_ORG = 45                  # battles fought with less organisation went half as fast
 MIN_ORG_WALK = 15             # enough to walk into a province nobody defends
 TIRED_ORG = 25                # enough to finish off a stack in a worse state: one that is beaten ...
@@ -214,6 +216,7 @@ class _Battle:
         self.swapped = 0                  # of those added, taken out of another battle
         self.before = 0.0
         self.want = EMPTY_WANT            # divisions to send when nobody defends it
+        self.plain = False                # nobody defends it and it is worth little: one division that is free
         self.trap = 0.0                   # what the cut (encircle.py) adds to its value
 
     def strength_of(self, at: dict[int, int]) -> float:
@@ -324,7 +327,8 @@ class _Field:
         self.rail: dict[int, float] = {}      # railway provinces still missing on a supply line -> their worth
         self.lines: dict[int, dict] = {}      # big city -> its supply line (supply_lines.lines)
         self.closing: set[int] = set()        # our provinces that close a pocket
-        self.home = set((doc.get("_home") or {}).get("border") or [])  # provinces of our own country next to the enemy
+        safe = doc.get("_home") or {}
+        self.home = set(safe.get("border") or []) | set(safe.get("cities") or [])  # next to the enemy: our own country, cities we took
         self.kept: set[int] = set()           # battles nobody is taken from (reinforced this beat)
         if not self.enemies:
             return
@@ -528,6 +532,7 @@ class _Field:
                   for pid, gain, _, _ in self.cities] + list(self.rail.items())
         for p, b in self.battles.items():
             b.value = value_of(p, cities, self.pocket, self.seen) + b.trap
+            b.plain = b.d <= 0 and b.value < EMPTY_VALUE and not b.trap
         # whatever the province is worth: with this long to go the divisions do more elsewhere (rules
         # run 4, 1939-08-24: two empty provinces on the way to the capital, and the divisions next to
         # them in an attack on three defenders that would have taken weeks)
@@ -639,7 +644,7 @@ class _Field:
         if left.get(q, 0) <= self.must_stay(q, target):
             return None
         b, tried = self.battles[target], set()
-        gain = b.gain_from(q)
+        gain = b.gain_from(q) if not b.plain else 0.0  # plain ground is no reason to leave a battle that gets somewhere
         for r in self.rows_at.get(q) or []:
             if (r["id"] in self.busy and not r["guard"]) or r["id"] in taken or r["from"] == target or r["from"] in tried:
                 continue
@@ -672,7 +677,7 @@ class _Field:
             b.at[x] = b.at.get(x, 0) + 1
 
         if b.d <= 0:
-            while b.count() < b.want:
+            while b.count() < (1 if b.plain else b.want):
                 rows = [r for q in b.wet for r in [self.pick(q, b.pid, taken, left)] if r]
                 if not rows:
                     break
@@ -805,8 +810,7 @@ def focus_orders(doc: dict, state: dict, busy: set, world=None, exclude=()) -> t
         return [], []
     battles, present = f.battles, f.present
     out: list[dict] = []
-    # an empty province the plan walks into anyway is left to it unless a city is near
-    open_ = {p for p, b in battles.items() if b.d or b.value >= EMPTY_VALUE}
+    open_ = set(battles)
     moves = 0
     f.sent = {u: to for u, to in f.sent.items() if int(u) not in busy}
     while len(out) < MAX_ORDERS and open_:

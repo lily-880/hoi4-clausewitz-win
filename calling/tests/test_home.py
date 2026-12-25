@@ -135,6 +135,22 @@ class GuardTest(unittest.TestCase):
         self.assertEqual([(r["type"], r["unit_id"], r["target"]) for r in rows], [("move", 1, DOOR)])
         self.assertEqual((plan[0]["type"], plan[0]["unit_ids"]), ("transfer", [1]))
 
+    def test_a_city_taken_from_the_enemy_gets_a_guard_after_home_ground(self):
+        # Japan in China, 1939-09-05: a detached army marched on from its port, a city of 10 victory points
+        def beat(points, share=home.GUARD_SHARE):
+            doc = units([(1, BACK), (2, BACK)], foes=[FOE])
+            row = next(p for p in doc["world"]["provinces"] if p["province_id"] == DOOR)
+            row["victory_points"] = {"value": points}
+            world = World({FOE: 2})
+            world.owner_tag = lambda p: "POL" if p in LAND or p == DOOR else OTHER.get(p, "GER")  # we took it
+            rep = home.orders(doc, {}, set(), world)[2]
+            return doc["_home"], rep
+        safe, rep = beat(home.CITY)
+        self.assertNotIn(DOOR, safe["border"])
+        self.assertEqual((safe["cities"], list(rep["guards"].values())), ([DOOR], [DOOR]))
+        safe, rep = beat(home.CITY - 1)
+        self.assertEqual((safe["cities"], rep["guards"]), ([], {}))
+
     def test_no_guard_without_an_enemy_or_with_a_division_that_stays(self):
         self.assertEqual(self.run_home(units([(1, BACK)]), World())[2]["guards"], {})
         self.assertEqual(self.run_home(units([(1, DOOR), (2, BACK)], foes=[FOE]), World({FOE: 1}))[2]["guards"], {})
