@@ -151,6 +151,16 @@ class GuardTest(unittest.TestCase):
         safe, rep = beat(home.CITY - 1)
         self.assertEqual((safe["cities"], rep["guards"]), ([], {}))
 
+    def test_a_city_far_from_our_divisions_is_found_too(self):
+        # Japan in China, 1939-08-22 .. 25: nobody stood in or near the city we had taken, the capture had no row for
+        # it, it seemed to be worth nothing, and two enemy divisions next to it walked in
+        doc = units([(1, BACK), (2, BACK)], foes=[FOE])
+        doc["world"]["provinces"] = [p for p in doc["world"]["provinces"] if p["province_id"] != DOOR]
+        world = World({FOE: 2})
+        world.owner_tag = lambda p: "POL" if p in LAND or p == DOOR else OTHER.get(p, "GER")
+        world.victory_points = lambda p: 5 if p == DOOR else 0
+        self.assertEqual(home.survey(doc, world)["cities"], [DOOR])
+
     def test_no_guard_without_an_enemy_or_with_a_division_that_stays(self):
         self.assertEqual(self.run_home(units([(1, BACK)]), World())[2]["guards"], {})
         self.assertEqual(self.run_home(units([(1, DOOR), (2, BACK)], foes=[FOE]), World({FOE: 1}))[2]["guards"], {})

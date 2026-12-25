@@ -8,7 +8,12 @@ provinces in front of them, had seven. They took one country to 92 % of its surr
 
 What a front needs is counted, not judged: one division for each of our provinces an enemy division stands next to,
 one for each enemy province next to us that nobody defends. A front short of divisions gets them from those that have
-most to spare: idle ones, and at the start of a war those that must travel in any case (on no front's land).
+some to spare: idle ones, and at the start of a war those that are not at the border yet.
+
+The way counts: over sea or by rail a division gets about 25 map units a day as the crow flies. In the second run of
+that war 32 divisions were sent wherever they were missing, and after 16 days three had arrived; one from the far north
+needed a month, six from the other end of the country were still walking. So those with the shortest way go, and none that
+is more than DAYS longer on its way than to the front it would have gone to.
 
   spread()  at the opening, before armies are formed: moves divisions between the fronts' lists.
   orders()  later on: transfers to an army on the front that is short; its battle plan fetches them, over sea as well.
@@ -28,6 +33,8 @@ PER_BEAT = 6         # ... and gets at most so many a beat
 SPARE = 1.25         # a front gives away what it has beyond so many times its own need
 COUNTS_H = 480.0     # a division sent away counts where it is going for so long, and is not sent again
 SUPPLY = 0.6         # nobody is sent where the divisions get less than this on average
+DAY = 25.0           # map units a day on a long journey, straight (125 journeys of three runs; at sea 1.2 to 1.5 an hour)
+DAYS = 10.0          # nobody is sent on a way so many days longer than the one to its own front
 
 
 def _route(u: dict) -> list[int]:
@@ -68,17 +75,25 @@ def _spare(r: dict) -> int:
     return len(r["units"]) - math.ceil(SPARE * r["need"])
 
 
-def _share_out(rows: list[dict], movable: dict[str, list[int]], most: int, short: int) -> list[tuple[int, dict, dict]]:
-    """(division, from, to): the front that misses most gets the next division of the one with most to spare, until
-    nobody misses `short` or more any more. `movable`: front -> its divisions that may go, the first to go first."""
-    left, moved = {k: list(v) for k, v in movable.items()}, []
+def _share_out(rows: list[dict], movable: dict[str, list[int]], units: dict, most: int, short: int) -> list[tuple[int, dict, dict]]:
+    """(division, from, to): the front that misses most gets, from the fronts that have some to spare, the division
+    with the shortest way beyond the one to its own front (armour last), until nobody misses `short` or more any more.
+    `movable`: front -> its divisions that may go."""
+    left, moved = {k: set(v) for k, v in movable.items()}, []
     asked = {r["key"] for r in rows if _missing(r) >= short and r.get("fed", True)}
+    way = {(u, r["key"]): staff.distance_to(r["section"], units[u].get("province_id")) for v in left.values() for u in v for r in rows}
     while len(moved) < most:
-        to = max((r for r in rows if r["key"] in asked and _missing(r) > 0), key=_missing, default=None)
-        giver = max((r for r in rows if left.get(r["key"]) and _spare(r) > 0), key=_spare, default=None)
-        if to is None or giver is None:
+        best = None
+        for to in sorted((r for r in rows if r["key"] in asked and _missing(r) > 0), key=_missing, reverse=True):
+            best = min(((staff.is_armor(units[u]), way[u, to["key"]] - way[u, giver["key"]], u, giver, to)
+                        for giver in rows if giver is not to and _spare(giver) > 0 for u in left.get(giver["key"], ())
+                        if way[u, to["key"]] - way[u, giver["key"]] <= DAYS * DAY), key=lambda x: x[:3], default=None)
+            if best:
+                break
+        if not best:
             break
-        uid = left[giver["key"]].pop(0)
+        uid, giver, to = best[2:]
+        left[giver["key"]].remove(uid)
         giver["units"].remove(uid)
         to["units"].append(uid)
         moved.append((uid, giver, to))
@@ -86,20 +101,15 @@ def _share_out(rows: list[dict], movable: dict[str, list[int]], most: int, short
 
 
 def spread(doc: dict, asg: dict[str, list[int]], world=None) -> list[dict]:
-    """At the opening: moves divisions between the lists of staff.assign_to_sections. First those that stand on no
-    front's land, then those furthest from the enemy. Returns what was moved, for the record."""
+    """At the opening: moves divisions that are not at the border yet between the lists of staff.assign_to_sections.
+    Returns what was moved, for the record."""
     if not hasattr(world, "divisions_in"):
         return []  # every province would look undefended
-    rows, units = fronts(doc, world), staff.own_divisions(doc)
-    lands = {r["region"] for r in rows}
-    movable = {}
+    rows, units, movable = fronts(doc, world), staff.own_divisions(doc), {}
     for r in rows:
-        r["units"] = list(asg.get(r["key"]) or [])
-        at = {i: (units.get(i) or {}).get("province_id") for i in r["units"]}
-        away = {i: staff.own_region(doc, p) not in lands for i, p in at.items()}
-        movable[r["key"]] = sorted((i for i in r["units"] if at[i] not in set(r["section"]["provinces"])),
-                                   key=lambda i: (not away[i], staff.is_armor(units.get(i) or {}), -staff.distance_to(r["section"], at[i])))
-    moved = _share_out(rows, movable, len(units), 1)
+        r["units"] = [i for i in asg.get(r["key"]) or [] if i in units]
+        movable[r["key"]] = [i for i in r["units"] if units[i].get("province_id") not in r["section"]["provinces"]]
+    moved = _share_out(rows, movable, units, len(units), 1)
     for uid, giver, to in moved:
         asg[giver["key"]].remove(uid)
         asg.setdefault(to["key"], []).append(uid)
@@ -166,15 +176,14 @@ def orders(doc: dict, pview: dict, state: dict, busy: set, world=None) -> tuple[
     for r in rows:
         s = supply.get(r["region"])
         r["fed"] = r["region"] in manned and bool(s) and sum(s) / len(s) >= SUPPLY
-        # one stays in every province with an enemy next to it; the fullest provinces give first
+        # one stays in every province with an enemy next to it
         keep: set[int] = set()
         for p in r["watched"]:
             here = [u for u in idle.get(r["key"], []) if units[u].get("province_id") == p]
             if here and len(here) == present[p]:
                 keep.add(max(here, key=lambda u: units[u].get("organization") or 0))
-        idle[r["key"]] = sorted((u for u in idle.get(r["key"], []) if u not in keep),
-                                key=lambda u: (staff.is_armor(units[u]), -present[units[u]["province_id"]], u))
-    moved = _share_out(rows, idle, PER_BEAT, SHORT)
+        idle[r["key"]] = [u for u in idle.get(r["key"], []) if u not in keep]
+    moved = _share_out(rows, idle, units, PER_BEAT, SHORT)
     out, stamp = [], now.isoformat() if now else None
     room = {i: staff.ARMY_MAX - len(f["unit_ids"]) for i, f in armies.items()}
     for m in _record(moved):

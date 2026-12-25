@@ -110,6 +110,9 @@ def survey(doc: dict, world=None) -> dict:
         top["key_targets"] = [k for k in top["key_targets"] if k["province_id"] not in lost]
     held = [b["province_id"] for b in ext.get("own_border") or [] if not b.get("friendly_controller")]
     border = [p for p in held if ours(p)]
+    points = getattr(world, "victory_points", None)
+    if points:  # the capture has no row for a province far from our divisions, such as a city we took and left
+        worth.update({p: points(p) for p in held if p not in worth})
     cities = [p for p in held if p not in border and worth.get(p, 0) >= CITY]
     doc["_home"] = {"lost": lost, "border": border, "cities": cities, "ground": ground,
                     "worth": {p: worth.get(p, 0) for p in border + cities}}

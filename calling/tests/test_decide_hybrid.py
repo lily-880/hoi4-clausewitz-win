@@ -130,6 +130,12 @@ class Hybrid(unittest.TestCase):
         self.assertEqual(self.situation["player_instructions"], "先守住边境")
         self.assertIn("player_instructions", dh.PROMPT_FILE.read_text(encoding="utf-8"))
 
+    def test_enemies_out_of_reach_are_left_out_of_the_message(self):
+        doc, pview = load("mid_0911")
+        state = slow_state(doc)
+        state["progress"]["XYZ"] = [["1939-08-20T01:00:00", 0.0]]  # attacked once, not next to us any more
+        self.assertEqual(set(dh.ev.situation(doc, pview, state)["surrender_history"]), {"POL"})
+
     def test_bad_option_falls_back(self):
         _, _, rec = self.run_beat("mid_0911", lambda qs: {"choices": [{"event_id": qs[0]["id"], "option": 99}]})
         self.assertEqual(rec["choices"][0]["source"], "default")

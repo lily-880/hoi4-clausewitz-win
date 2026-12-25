@@ -289,13 +289,13 @@ def situation(doc: dict, pview: dict, state: dict, world=None) -> dict:
     """The fixed summary sent with every question (the fields hybrid_prompt.md describes)."""
     table = doctrine.formation_table(doc, pview, state)
     gt = (doc.get("meta") or {}).get("game_time") or {}
+    targets = doctrine.attack_targets(doc)
     out = {"date": f"{gt.get('year')}-{gt.get('month', 0):02d}-{gt.get('day', 0):02d} {gt.get('hour')}h",
            "player_instructions": cv.SCENARIO.get("instructions"),
            "surrender": {t: {"progress_pct": r.get("progress_pct"), "units_still_needed": r.get("units_still_needed")}
-                         for t, r in ((doc.get("_ext") or {}).get("surrender") or {}).items()
-                         if t in doctrine.attack_targets(doc)},
+                         for t, r in ((doc.get("_ext") or {}).get("surrender") or {}).items() if t in targets},
            "surrender_history": {t: [[x[0][5:13], x[1]] for x in h[-8:]]
-                                 for t, h in (state.get("progress") or {}).items()},
+                                 for t, h in (state.get("progress") or {}).items() if t in targets},
            "formations": []}
     for f in table.values():
         if not f["unit_ids"]:

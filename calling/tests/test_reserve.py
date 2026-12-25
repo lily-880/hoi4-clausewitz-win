@@ -101,6 +101,18 @@ class ReserveTest(unittest.TestCase):
         out, _ = reserve.orders(doc, pview, {}, {10}, Live())
         self.assertEqual([i for o in out for i in o["unit_ids"]], [11, 12])  # 1..9 fight, 10 has an order
 
+    def test_the_nearest_go_and_nobody_on_a_long_way(self):
+        def sent(way):
+            doc, pview = war({1: 3, 2: 3, 3: 3, 4: 3, 21: 1})
+            with mock.patch.object(staff, "distance_to", lambda s, p: 0.0 if p in s["provinces"] else way.get(p, 900.0)):
+                out, _ = reserve.orders(doc, pview, {}, set(), Live())
+            where = {u["unit_id"]: u["province_id"] for u in doc["world"]["own_units"]}
+            return sorted(where[i] for o in out for i in o["unit_ids"])
+        limit = reserve.DAYS * reserve.DAY
+        self.assertEqual(sent({1: limit, 2: limit - 50, 3: 100.0, 4: 90.0}), [3, 3, 4, 4])
+        self.assertEqual(sent({1: limit + 1, 2: limit + 1, 3: 100.0, 4: limit + 1}), [3, 3])
+        self.assertEqual(sent({}), [])
+
     def test_at_the_opening_those_at_home_go_first(self):
         doc, _ = war({1: 3, 2: 3, 3: 3, 4: 3, 21: 1, 40: 3})
         ids = [u["unit_id"] for u in doc["world"]["own_units"]]

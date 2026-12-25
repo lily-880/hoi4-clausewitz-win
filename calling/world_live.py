@@ -96,6 +96,16 @@ class LiveWorld:
     def controller_tag(self, pid: int):
         return self.tag(self.controller_index(pid))
 
+    def victory_points(self, pid: int) -> int:
+        """Victory points of any province (CProvince+0x38). The capture has them only for the provinces near our
+        divisions: a city we took and left was worth nothing to it."""
+        try:
+            pp = self.s.province_ptr(pid)
+            value = struct.unpack("<i", self.p.read(pp + 0x38, 4))[0] if pp else 0
+        except Exception:  # noqa: BLE001 - unknown is better than no beat
+            return 0
+        return value if 0 <= value <= 1000 else 0
+
     def at_war(self, a: str, b: str) -> bool | None:
         """Are these two countries at war? The fields Session.at_war_with reads for the player, for
         any pair: country +0xF88 diplomacy, its table +8 by country index, relation +0x2E8 the
