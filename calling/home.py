@@ -148,10 +148,7 @@ class _Ground:
                 self.defending.update({u: p for u in ours})
                 if ours:
                     self.attackers[p] = self.attackers.get(p, 0) + len(c.get("attacker_unit_ids") or [])
-        self.seen: dict[int, int] = {}
-        for tag in set(home["ground"].values()) - {None}:
-            for p, n in doctrine.front_seen(doc, world, tag).items():
-                self.seen[p] = self.seen.get(p, 0) + n
+        self.seen = doctrine.all_seen(doc, world)
         self.further: dict[int, int] = {}     # divisions seen on enemy ground that does not touch ours
         for v in w.get("visible_units") or []:
             p = v.get("province_id")

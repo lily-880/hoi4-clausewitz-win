@@ -3,6 +3,7 @@
   controller_tag(pid)   who controls a province anywhere on the map (one pass over every
                         country's controller-area list, then one read per province, cached)
   division_count(tag)   divisions of a country (its theatres' division lists, as for ours)
+  bars_in(tag, provs)   the enemy divisions standing there, those of its allies too
   capital(tag)          None: not located yet; the staff falls back to the most valuable province
 
 Layouts as used by live_input / orbat: CProvince+0xD0 controller area, found in a country's
@@ -33,6 +34,8 @@ class LiveWorld:
         self._ctrl: dict[int, int | None] = {}
         self._tags: dict[int, str | None] = {}
         self._index_of: dict[str, int] = {}
+        self._enemies: list[str] | None = None
+        self._bars_of: dict[str, list[tuple[int, float, float]]] = {}
 
     def q(self, a):
         return struct.unpack("<Q", self.p.read(a, 8))[0]
@@ -123,6 +126,25 @@ class LiveWorld:
         except Exception:
             return None
 
+    def enemies(self) -> list[str]:
+        """Every country at war with us (the fields of at_war, for the player and all others at once)."""
+        if self._enemies is None:
+            self._enemies = []
+            try:
+                n = len(self.s.countries())
+                table = self.q(self.q(self.s.country + 0xF88) + 8)
+                rows = struct.unpack("<" + "Q" * n, self.p.read(table, 8 * n))
+            except Exception:  # noqa: BLE001 - then only the country asked for is read
+                return self._enemies
+            for idx, rel in enumerate(rows):
+                try:
+                    war = self.q(rel + 0x2E8) if _ptr(rel) else 0
+                    if _ptr(war) and self.p.read(war + 0x49, 1)[0] == 0 and self.tag(idx):
+                        self._enemies.append(self.tag(idx))
+                except Exception:  # noqa: BLE001
+                    continue
+        return self._enemies
+
     def division_count(self, tag: str):
         idx = self.index(tag)
         if idx is None:
@@ -164,25 +186,33 @@ class LiveWorld:
                 out += [a for a in struct.unpack("<" + "Q" * n2, self.p.read(d2, n2 * 8)) if _ptr(a)]
         return out
 
+    def _bars(self, tag: str) -> list[tuple[int, float, float]]:
+        """(province, strength in hit points, organisation) of each of the country's divisions (CArmy +0x28
+        province, +0x420 strength, +0x428 organisation, as live_input reads them); read once."""
+        if tag not in self._bars_of:
+            rows = self._bars_of[tag] = []
+            for a in self._division_ptrs(tag):
+                try:
+                    hp, org = struct.unpack("<qq", self.p.read(a + 0x420, 16))
+                    rows.append((struct.unpack("<I", self.p.read(a + 0x28, 4))[0], hp / 1e5, org / 1e5))
+                except Exception:  # noqa: BLE001
+                    continue
+        return self._bars_of[tag]
+
     def bars_in(self, tag: str, provinces) -> dict[int, list[tuple[float, float]]]:
-        """(strength in hit points, organisation) of each of the country's divisions that stand in the given
-        provinces (CArmy +0x28 province, +0x420 strength, +0x428 organisation, as live_input reads them;
-        the two bars of a counter).
+        """(strength in hit points, organisation) of each enemy division in the given provinces of `tag`, the
+        two bars of its counter: his own and those of his allies, all who are at war with us. (Japan against
+        China, 1939-09-24: China's divisions held eight of Guangxi's nine provinces next to us, its own none.
+        They looked empty, single divisions were sent in and turned round every beat.)
         Fog: a player sees the units in the provinces next to its own front (their stacks are drawn
         there), so callers pass only provinces that touch ground we hold; deeper provinces stay as
         unknown as before."""
         want = set(provinces)
         out: dict[int, list[tuple[float, float]]] = {}
-        if not want:
-            return out
-        for a in self._division_ptrs(tag):
-            try:
-                pid = struct.unpack("<I", self.p.read(a + 0x28, 4))[0]
+        for owner in dict.fromkeys([tag, *self.enemies()]) if want else ():
+            for pid, hp, org in self._bars(owner):
                 if pid in want:
-                    hp, org = struct.unpack("<qq", self.p.read(a + 0x420, 16))
-                    out.setdefault(pid, []).append((hp / 1e5, org / 1e5))
-            except Exception:
-                continue
+                    out.setdefault(pid, []).append((hp, org))
         return out
 
     def stacks_in(self, tag: str, provinces) -> dict[int, list[float]]:
@@ -190,8 +220,18 @@ class LiveWorld:
         return {p: [org for _, org in v] for p, v in self.bars_in(tag, provinces).items()}
 
     def divisions_in(self, tag: str, provinces) -> dict[int, int]:
-        """How many of the country's divisions stand in each of the given provinces (see stacks_in)."""
+        """How many enemy divisions stand in each of the given provinces of `tag` (see bars_in)."""
         return {p: len(v) for p, v in self.stacks_in(tag, provinces).items()}
+
+    def owners_in(self, provinces) -> dict[int, dict[str, int]]:
+        """Whose they are: province -> {country: divisions}."""
+        want, out = set(provinces), {}
+        for owner in self.enemies():
+            for pid, _, _ in self._bars(owner):
+                if pid in want:
+                    there = out.setdefault(pid, {})
+                    there[owner] = there.get(owner, 0) + 1
+        return out
 
     def capital(self, tag: str):
         return None

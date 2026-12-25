@@ -9,6 +9,7 @@ import copy
 import json
 import sys
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -637,6 +638,67 @@ class EndgameTest(unittest.TestCase):
         self.assertLess(rows[TARGET]["days"], focus.MAX_DAYS_CITY)
         self.assertEqual(rows[999999]["days"], 3 * focus.DAYS_PER_HOP + focus.DAYS_CITY)
         self.assertEqual(state, {})  # a look, not a move
+
+
+class LastProvinceTest(unittest.TestCase):
+    def test_one_province_missing_is_not_nothing(self):
+        self.assertEqual(focus.missing({"progress_pct": 100.0, "units_still_needed": 1, "per_province_gain_pct": 0.529}), 0.529)
+        self.assertEqual(focus.missing({"progress_pct": 88.0}), 12.0)
+        self.assertEqual(focus.missing({}), 100.0)
+
+    def test_any_ground_of_his_completes_it(self):
+        q = next(q for q in ring(TARGET) if dry(q, TARGET))
+        value = {}
+        for left in (1, 3, 40):
+            doc = stand(fresh(), {q: 6})
+            doc["_ext"]["topology"]["key_targets"] = []
+            doc["_ext"]["surrender"] = {"POL": {"progress_pct": 99.9, "units_still_needed": left, "per_province_gain_pct": 0.5}}
+            f = focus._Field(doc, {}, set(), FakeLive({p: (1 if p == TARGET else 9) for p in BORDER}), ())
+            self.assertEqual(len(f.finish), left if left < 4 else 0)
+            value[left] = f.battles[TARGET].value
+            if left == 1:
+                self.assertEqual(f.finish, {TARGET})  # the one taken soonest
+        self.assertGreater(value[1], 5 * value[40])
+
+
+class StallTest(unittest.TestCase):
+    """An attack with one or two divisions that gets nowhere is broken off."""
+    Q = next(q for q in ring(TARGET) if dry(q, TARGET))
+
+    def beat(self, state, hours, org=60.0, attackers=1, idle=0, mode="careful"):
+        doc = stand(fresh(), {self.Q: attackers + idle})
+        ids = [u["unit_id"] for u in doc["world"]["own_units"]]
+        for u in doc["world"]["own_units"][attackers:]:
+            u["organization"] = 70.0 if idle > 1 else 20.0  # too tired to help
+        doc["world"]["combats"] = [{"province_id": TARGET, "attacker_unit_ids": ids[:attackers], "defender_unit_ids": []}] if attackers else []
+        at = datetime(1939, 8, 20, 12) + timedelta(hours=hours)
+        doc["meta"]["game_time"] = {"year": at.year, "month": at.month, "day": at.day, "hour": at.hour}
+        live = FakeLive({p: (1 if p == TARGET else 9) for p in BORDER})
+        live.stacks_in = lambda tag, provs: {p: [org] * live.counts[p] for p in provs if live.counts.get(p)}
+        state["modes"] = {"POL": mode}
+        return [r for r in focus.focus_orders(doc, state, set(), live)[0] if r["type"] == "cancel" or r["target"] == TARGET], ids
+
+    def run_for(self, days, org=lambda day: 60.0, **kw):
+        state = {}
+        for h in range(0, 24 * days + 1, 12):
+            rows, ids = self.beat(state, h, org(h / 24), **kw)
+            if rows:
+                return h / 24, rows, ids, state
+        return None, [], [], state
+
+    def test_after_four_days_without_progress(self):
+        day, rows, ids, state = self.run_for(8)
+        self.assertEqual((day, [(r["type"], r["unit_id"]) for r in rows]), (focus.STALL_DAYS, [("cancel", ids[0])]))
+        self.assertIsNotNone(dl._to_contract(rows[0], 1))
+        # two rested divisions do not begin again at once, FORCE of them may, and after REST_DAYS two may
+        self.assertEqual(self.beat(copy.deepcopy(state), 120, org=12.0, attackers=0, idle=2)[0], [])
+        self.assertEqual(len(self.beat(copy.deepcopy(state), 120, org=12.0, attackers=0, idle=focus.FORCE)[0]), focus.FORCE)
+        self.assertEqual(len(self.beat(copy.deepcopy(state), 240, org=12.0, attackers=0, idle=2)[0]), 2)
+
+    def test_not_when_it_goes_on_well_or_enough_attack_or_the_plans_rush(self):
+        self.assertIsNone(self.run_for(6, org=lambda day: 100.0 - 10 * day)[0])
+        self.assertIsNone(self.run_for(6, attackers=focus.FORCE)[0])
+        self.assertIsNone(self.run_for(6, mode="rush")[0])
 
 
 class GarrisonTest(unittest.TestCase):

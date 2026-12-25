@@ -356,6 +356,7 @@ def opening(doc: dict, pview: dict, world, state: dict, notes: list) -> list[dic
                                      + ("，与主攻钳形会合" if how != "deep" else "")})
             state["targets"]["leader:" + str(leader)] = {"target": tgt["target"], "enemy": enemy, "set": state["last"], "how": how}
             mode = staff.execution_mode(ratio)
+            state.setdefault("modes", {})[enemy] = mode
             orders.append({"type": "execution_type", "army_id": h, "mode": mode,
                            "reason": f"规则：对 {enemy} 的兵力比 {ratio}，执行模式 {mode}"})
             if ratio is None or ratio >= staff.OFFENSIVE_MIN_RATIO:
@@ -394,6 +395,7 @@ def _own_front_provinces(doc: dict, sec: dict) -> list[int]:
 # ------------------------------------------------------------------ routine beats
 def routine(doc: dict, pview: dict, world, state: dict, paths: dict, notes: list) -> list[dict]:
     orders: list[dict] = []
+    state["modes"] = {}  # enemy -> how the plans against him attack (rush when one of them does), for focus.py
     table = formation_table(doc, pview, state)
     now = game_time(doc)
     # force ratio per enemy: all our attacking divisions against that enemy's whole army
@@ -443,19 +445,21 @@ def _front_of(doc: dict, f: dict, paths: dict) -> list[int]:
 
 
 def front_seen(doc: dict, world, enemy: str) -> dict[int, int]:
-    """Enemy divisions per province as a player sees them: those fighting us (the capture shows
-    only these) anywhere, and every stack standing next to ground we hold (the map draws them
-    across the front; read live: on 1939-08-14 the capture showed none of the 37 divisions on the
-    Polish border, the user's screenshots show their stacks). Deeper provinces stay unknown."""
+    """Divisions on the ground of this enemy, his own and those of his allies, per province as a player
+    sees them: those fighting us (the capture shows only these) anywhere, and every stack standing next
+    to ground we hold (the map draws them across the front; read live: on 1939-08-14 the capture showed
+    none of the 37 divisions on the Polish border, the user's screenshots show their stacks). Deeper
+    provinces stay unknown."""
     cache = doc.setdefault("_front_seen", {})
     if enemy in cache:
         return cache[enemy]
     out: dict[int, int] = {}
+    ground = staff.enemy_ground(doc)
     for u in (doc.get("world") or {}).get("visible_units") or []:
-        if (u.get("owner") or {}).get("tag") == enemy:
-            out[u.get("province_id")] = out.get(u.get("province_id"), 0) + 1
-    border = [e["province_id"] for e in (doc.get("_ext") or {}).get("enemy_border") or []
-              if (e.get("controller") or {}).get("tag") == enemy]
+        p = u.get("province_id")
+        if ground.get(p, (u.get("owner") or {}).get("tag")) == enemy:
+            out[p] = out.get(p, 0) + 1
+    border = [p for p, tag in ground.items() if tag == enemy]
     reader = getattr(world, "divisions_in", None)
     if reader and border:
         try:
@@ -467,14 +471,18 @@ def front_seen(doc: dict, world, enemy: str) -> dict[int, int]:
     return out
 
 
+def all_seen(doc: dict, world) -> dict[int, int]:
+    """front_seen of all enemies next to us."""
+    return {p: n for tag in set(staff.enemy_ground(doc).values()) - {None} for p, n in front_seen(doc, world, tag).items()}
+
+
 def front_org(doc: dict, world, enemy: str) -> dict[int, float]:
     """Organisation of the enemy stacks next to ground we hold, all divisions of a stack together (the
     green bars of their counters). A fresh division has 55 to 65, one that was just beaten under 10,
     and it needs a week to recover: that is the time to strike it again. Empty when it cannot be read."""
     cache = doc.setdefault("_front_org", {})
     if enemy not in cache:
-        border = [e["province_id"] for e in (doc.get("_ext") or {}).get("enemy_border") or []
-                  if (e.get("controller") or {}).get("tag") == enemy]
+        border = [p for p, tag in staff.enemy_ground(doc).items() if tag == enemy]
         reader = getattr(world, "stacks_in", None)
         try:
             cache[enemy] = {p: round(sum(v), 1) for p, v in reader(enemy, border).items()} if reader and border else {}
@@ -484,7 +492,7 @@ def front_org(doc: dict, world, enemy: str) -> dict[int, float]:
 
 
 def _defenders_near(doc: dict, pid: int, enemy: str, world=None) -> int:
-    seen = front_seen(doc, world, enemy)
+    seen = {**front_seen(doc, world, enemy), **all_seen(doc, world)}
     return sum(seen.get(q, 0) for q in {pid, *mg.land_neighbours(pid)})
 
 
@@ -701,6 +709,8 @@ def _offensive_upkeep(doc, f, world, state, paths, notes, now, ratio: dict, camp
     if f.get("execution_type") == "rush" and r is not None and r >= 0.8 * staff.RUSH_RATIO:
         mode = "rush"  # hysteresis: no flapping around the threshold
     mode = (state.get("mode_override") or {}).get(key) or mode  # the commander's choice (hybrid)
+    if state.setdefault("modes", {}).get(f["enemy"]) != "rush":
+        state["modes"][f["enemy"]] = mode
     if f.get("execution_type") and f["execution_type"] != mode:
         orders.append({"type": "execution_type", "army_id": f["id"], "mode": mode,
                        "reason": f"规则：兵力比 {ratio.get('ratio')}，执行模式改为 {mode}"})

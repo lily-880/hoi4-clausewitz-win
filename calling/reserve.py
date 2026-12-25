@@ -47,10 +47,7 @@ def fronts(doc: dict, world=None) -> list[dict]:
     ext = doc.get("_ext") or {}
     beside = {b["province_id"]: b.get("enemy_neighbors") or [] for b in ext.get("own_border") or []}
     foe = {e["province_id"]: (e.get("controller") or {}).get("tag") for e in ext.get("enemy_border") or []}
-    seen: dict[int, int] = {}
-    for tag in set(foe.values()) - {None}:
-        for p, n in doctrine.front_seen(doc, world, tag).items():
-            seen[p] = seen.get(p, 0) + n
+    seen = doctrine.all_seen(doc, world)
     targets, rows = set(doctrine.attack_targets(doc)), []
     for s in staff.fronts(doc):
         if s["role"] != "offensive" or s["enemy"] not in targets:

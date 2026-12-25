@@ -264,7 +264,7 @@ def detect(doc: dict, pview: dict, world, state: dict, paths: dict) -> list[dict
     if not events and _cool(state, "review", now, hours=REVIEW_EVERY_H) and state.get("asked"):
         opts = [{"id": 0, "text": "维持现状（规则默认）", "effect": {"kind": "keep"}}]
         for f in holders:
-            for m in ("rush", "balanced"):
+            for m in ("rush", "careful"):
                 if f.get("execution_type") and f["execution_type"] != m:
                     opts.append({"id": len(opts), "text": f"{f['name']} 的执行模式改为 {m}",
                                  "effect": {"kind": "mode", "formation": doctrine._target_key(f), "mode": m}})

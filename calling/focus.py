@@ -57,7 +57,7 @@ from __future__ import annotations
 
 import heapq
 import math
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import commander_view as cv
 import doctrine
@@ -105,6 +105,12 @@ CALL_UP_FROM = 1.0            # value a held target needs to call divisions up; 
 FORCE = 3                     # an attack begins in earnest when this many divisions are there ...
 LATE = 4.0                    # ... days counted when so many cannot be there within their MARCH_H
 MAX_WANT = 6                  # divisions sent through an empty province of the cut at most
+STALL_DAYS = 4.0              # a battle of ours that lasts so long already ...
+STALL_LEFT = 16.0             # ... and has so many days to go at the rate his organisation really fell in that time: of
+                              # 339 such cases with fewer than FORCE divisions of ours, in four runs of two wars, 17 were
+                              # won within the next 8 days (with FORCE or more in Poland 22 of 37)
+STALL_ORG = 30.0              # with less he is as good as beaten
+REST_DAYS = 5.0               # where we broke off, nobody attacks again for so long but FORCE divisions together
 HOLD = 1.5                    # divisions a defence keeps for every attacker ...
 HOLD_MIN = 2                  # ... and at least; as many stay in a province that closes a pocket
 BASE_VALUE = 0.4              # any province: it opens the line
@@ -125,6 +131,7 @@ FINISH = (2.0, 3.0)           # ... count this much more: the quick ones .. the 
 PUSH_MOST = 10.0              # ... and within LAST_PUSH more and more, up to this: the surrender frees the whole army
                               # (hybrid run 2, 1939-09-08..11: 1.6 points missing, three cities of 0.9 points with one
                               # worn division each next to us, and the divisions there attacked other provinces)
+LAST_PROVINCES = 3            # with so few provinces' worth missing any ground of his next to us does it, city or not
 MAIN_EFFORT = 2.0             # so does the city the commander chose as main effort
 DAYS_PER_HOP = 3.0            # our advance: days per province on the way to a city not next to us
 DAYS_CITY = 5.0               # a city whose defence we cannot judge yet
@@ -166,20 +173,29 @@ def front_strength(dry: int, wet: int, directions: int, terrain: str | None, wid
     return d + RIVER.get(terrain or "", RIVER_DEFAULT) * min(float(wet), room - d)
 
 
+def missing(surrender: dict) -> float:
+    """Points to go until this enemy surrenders. Counted in provinces where the capture has them: the percentage is
+    rounded (Japan against Guangxi, 1939-09-21: 100.0 % for a week, one province short, and nobody hurried)."""
+    left, each = surrender.get("units_still_needed"), surrender.get("per_province_gain_pct")
+    if left is not None and each:
+        return round(left * each, 3)
+    return 100.0 - float(surrender.get("progress_pct") or 0.0)
+
+
 def finishing_cities(need: float, cities: list[tuple[int, float, float]]) -> set[int]:
     """Of the remaining cities (province, surrender points, days to take it), those that complete
     `need` points soonest; empty when all of them together do not."""
     chosen: list[tuple[int, float, float]] = []
     total = 0.0
     for c in sorted(cities, key=lambda c: (c[2], -c[1])):
-        if total >= need:
+        if total >= need - 1e-6:
             break
         chosen.append(c)
         total += c[1]
-    if total < need:
+    if total < need - 1e-6:
         return set()
     for c in sorted(chosen, key=lambda c: -c[2]):  # the rest may do without it: the slowest first
-        if total - c[1] >= need:
+        if total - c[1] >= need - 1e-6:
             chosen.remove(c)
             total -= c[1]
     return {c[0] for c in chosen}
@@ -302,6 +318,25 @@ def _measured(doc: dict, state: dict, battles: dict[int, _Battle], now: datetime
     state["battles"] = new
 
 
+def _stalled(state: dict, fights: dict[int, float], now: datetime | None) -> set[int]:
+    """Of the provinces we attack (province -> the organisation of its defenders), those where it hardly fell in the
+    last STALL_DAYS. The losses in the battle (_measured) do not tell: he recovers and brings rested divisions."""
+    old, new, out = state.get("worn") or {}, {}, set()
+    if now is None:
+        return out
+    for p, org in fights.items():
+        rows = [*(old.get(str(p)) or []), [now.isoformat(), round(org, 1)]]
+        age = [(now - datetime.fromisoformat(at)).total_seconds() / 86400 for at, _ in rows]
+        while len(rows) > 1 and age[1] >= STALL_DAYS:
+            rows.pop(0)
+            age.pop(0)
+        new[str(p)] = rows
+        if age[0] >= STALL_DAYS and org >= STALL_ORG and org > STALL_LEFT * (rows[0][1] - org) / age[0]:
+            out.add(p)
+    state["worn"] = new
+    return out
+
+
 class _Field:
     """What a beat's choice is made from: the enemy provinces next to us as battles, the divisions
     that may be sent, what stands where. `known`: the enemy stacks next to us could be read."""
@@ -314,7 +349,7 @@ class _Field:
         self.enemies = grab.offensive_enemies(doc)
         surrender = (doc.get("_ext") or {}).get("surrender") or {}
         # surrender points each enemy still has to lose
-        self.need = {t: 100.0 - float((surrender.get(t) or {}).get("progress_pct") or 0.0) for t in self.enemies}
+        self.need = {t: missing(surrender.get(t) or {}) for t in self.enemies}
         self.battles: dict[int, _Battle] = {}
         self.rows_at: dict[int, list[dict]] = {}
         self.calls: dict[tuple, dict] = {}
@@ -359,10 +394,7 @@ class _Field:
         self.attacking = {u: p for p, us in att.items() for u in us}
         self.fought = {p for p, us in att.items() if us}  # enemy stacks that defend themselves against us
         self.place = {uid: u.get("province_id") for uid, u in units.items()}
-        self.seen: dict[int, int] = {}
-        for tag in set(held.values()) - {None}:
-            for pid, n in doctrine.front_seen(doc, world, tag).items():
-                self.seen[pid] = self.seen.get(pid, 0) + n
+        self.seen = doctrine.all_seen(doc, world)
         for pid, us in dfn.items():
             self.seen[pid] = max(self.seen.get(pid, 0), len(us))
         self.bars = bars = {pid: org for tag in set(held.values()) - {None}
@@ -420,6 +452,9 @@ class _Field:
         _measured(doc, state, self.battles, self.now)
         for b in self.battles.values():
             b.before = b.strength()
+        self.fighters = att
+        self.stalled = _stalled(state, {p: self.battles[p].org for p, us in att.items() if us and p in self.battles}, self.now)
+        self.resting = {int(p) for p, until in (state.get("rest") or {}).items() if lasts({"until": until}, self.now)}
 
         # who may be sent: idle ones; then the surplus of overcrowded battles, those in hopeless ones
         guarded = {p["prov"] for s in cv.border_sections(doc) if s["role"] == "home_defense" for p in s["provinces"]}
@@ -456,6 +491,10 @@ class _Field:
         self._values({})
         weight = {}
         for tag, need in self.need.items():
+            each = float((surrender.get(tag) or {}).get("per_province_gain_pct") or 0.0)
+            if 0 < need <= LAST_PROVINCES * each:
+                known = {c[0] for c in self.cities}
+                self.cities += [(p, each, 1, tag) for p in self.battles if held[p] == tag and p not in known]
             if 0 < need <= ENDGAME_PCT:
                 days = {pid: self.city_days(pid, hops) for pid, _, hops, t in self.cities if t == tag}
                 last = finishing_cities(need, [(pid, gain, days[pid]) for pid, gain, _, t in self.cities if t == tag])
@@ -703,7 +742,9 @@ class _Field:
             days = b.days()
             gain = b.rate(b.strength()) - b.rate(start)
         walkers, latest, more = self._call_up(b, moves, taken, left, take)
-        if b.d > 0 and days > b.limit:  # too few: they begin when others are on their way, or it is left
+        if b.d > 0 and b.pid in self.resting and b.count() < FORCE:
+            gain, chosen, walkers = 0.0, [], []  # we broke off there a few days ago
+        elif b.d > 0 and days > b.limit:  # too few: they begin when others are on their way, or it is left
             ready = b.days() <= b.limit and walkers
             gain = b.rate(b.strength()) / (1.0 + latest / 24.0) - b.rate(start) - cost if ready else 0.0
             chosen, walkers = (chosen, walkers) if ready else ([], [])
@@ -760,6 +801,23 @@ class _Field:
             return DAYS_THERE + DAYS_IN  # it stands open, nobody of ours is there yet
         return min(self.reinforce(b)[3], b.days(),
                    self.delay(b) + (b.org / (b.speed * b.pace * FORCE) if b.d else DAYS_IN))
+
+
+def break_off(f: _Field, state: dict) -> list[dict]:
+    """Attacks that get nowhere with fewer than FORCE divisions and nobody to help them: they stop, recover and hold
+    the line. Not where the plans rush: they would send the divisions in again at once."""
+    out, rest = [], {p: until for p, until in (state.get("rest") or {}).items() if lasts({"until": until}, f.now)}
+    for p in sorted(f.stalled):
+        b = f.battles[p]
+        coming = sum(1 for *_, to in f.sent.values() if to == p)
+        if (state.get("modes") or {}).get(f.held[p]) in (None, "rush") or b.added or b.moves or b.count() + coming >= FORCE:
+            continue
+        rest[str(p)] = (f.now + timedelta(days=REST_DAYS)).isoformat()
+        for uid in sorted(f.fighters[p] - f.busy):
+            f.busy.add(uid)
+            out.append({"type": "cancel", "unit_id": uid, "reason": f"规则：进攻 {p} 已 {STALL_DAYS:.0f} 天没有进展、参战不到 {FORCE} 个师，停下休整"})
+    state["rest"] = rest
+    return out
 
 
 def outlook(doc: dict, state: dict, world=None, exclude=()) -> list[dict]:
@@ -849,6 +907,7 @@ def focus_orders(doc: dict, state: dict, busy: set, world=None, exclude=()) -> t
             out.append({"type": "attack" if way[-1] == p else "move", "unit_id": r["id"], "target": way[-1], "way": way,
                         "reason": f"规则：向突破点 {p} 靠拢"})
     state["sent"] = f.sent
+    out += break_off(f, state)
 
     report = []
     for p, b in battles.items():

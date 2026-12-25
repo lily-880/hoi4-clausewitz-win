@@ -78,10 +78,7 @@ def grab_orders(doc: dict, state: dict, busy: set, world=None) -> list[dict]:
             vp[k["province_id"]] = int(k.get("victory_points") or 0)
     held = {e["province_id"]: (e.get("controller") or {}).get("tag")
             for e in (doc.get("_ext") or {}).get("enemy_border") or []}
-    seen: dict[int, int] = {}
-    for tag in set(held.values()) - {None}:  # every enemy next to us, for the home-defender check
-        for pid, n in doctrine.front_seen(doc, world, tag).items():
-            seen[pid] = seen.get(pid, 0) + n
+    seen = doctrine.all_seen(doc, world)
     battle_at = {c.get("province_id") for c in w.get("combats") or []}
     fighting: set = set()
     attacks: dict[int, int] = {}  # division -> the victory points of the province it attacks

@@ -28,7 +28,9 @@ GROUP_MAX = 5                     # armies one field marshal commands
 DEFENSE_MARGIN_PER = 4            # one extra division per this many defended border provinces
 RUSH_RATIO = 1.5                  # force ratio from which plans run in rush mode (the user's 26-day
                                   # demo ran rush at 104 against 64 divisions, value ratio 1.65)
-BALANCED_RATIO = 1.15             # ... balanced; below: careful (and no general offensive)
+                                  # ... below: careful, the attacks are ours to concentrate (focus.py). In balanced
+                                  # mode the plans of Japan in China (ratio 1.4) attacked by themselves in 54 places
+                                  # with 1.5 divisions each: 843 division days for 4 provinces
 OFFENSIVE_MIN_RATIO = 1.15        # about equal or weaker: no general offensive (the user's rule)
 
 # Rough offensive value of a line battalion (infantry = 1). Vanilla AI force concentration weighs
@@ -293,11 +295,16 @@ def deep_target(doc: dict, front_provs: list[int], tag: str, world) -> dict | No
 
 
 # ------------------------------------------------------------------ force ratio
+def enemy_ground(doc: dict) -> dict[int, str | None]:
+    """Enemy provinces next to ground we hold -> the country that controls them."""
+    return {e["province_id"]: (e.get("controller") or {}).get("tag") for e in (doc.get("_ext") or {}).get("enemy_border") or []}
+
+
 def enemy_sample(doc: dict, tag: str, world=None) -> list[tuple[float, float]]:
-    """(hit points, organisation) of the divisions of `tag` a player sees: those standing next to ground we
-    hold, both bars of their counters (read live), and those fighting us elsewhere."""
-    border = {e["province_id"] for e in (doc.get("_ext") or {}).get("enemy_border") or []
-              if (e.get("controller") or {}).get("tag") == tag}
+    """(hit points, organisation) of the divisions a player sees on the ground of `tag`: those standing next to
+    ground we hold, his allies' too, both bars of their counters (read live), and his own fighting us elsewhere."""
+    ground = enemy_ground(doc)
+    border = {p for p, t in ground.items() if t == tag}
     rows: list[tuple[float, float]] = []
     reader = getattr(world, "bars_in", None)
     if reader and border:
@@ -305,16 +312,25 @@ def enemy_sample(doc: dict, tag: str, world=None) -> list[tuple[float, float]]:
             rows = [r for v in reader(tag, border).values() for r in v]
         except Exception:  # noqa: BLE001 - those in our battles are known anyway
             rows = []
-    at = border if rows else set()
+    at = set(ground) if rows else set()
     return rows + [((u.get("strength") or {}).get("current") or 0, u.get("organization") or 0)
                    for u in (doc.get("world") or {}).get("visible_units", [])
                    if (u.get("owner") or {}).get("tag") == tag and u.get("province_id") not in at]
 
 
+def guests(doc: dict, tag: str, world=None) -> int:
+    """Divisions of his allies next to us on the ground of `tag`: they hold each other's land (LiveWorld.bars_in)."""
+    border, reader = [p for p, t in enemy_ground(doc).items() if t == tag], getattr(world, "owners_in", None)
+    try:
+        return sum(n for owners in reader(border).values() for t, n in owners.items() if t != tag) if reader and border else 0
+    except Exception:  # noqa: BLE001 - his own army is known anyway
+        return 0
+
+
 def force_ratio(doc: dict, tag: str, our_ids: list[int], world=None) -> dict:
     """Our divisions facing `tag` against the enemy's. Enemy strength: its whole army if the
-    world adapter can count it (what a player reads in the country view), else the divisions
-    seen near our border. The divisions not seen are taken for as strong as those seen, but rested.
+    world adapter can count it (what a player reads in the country view), with his allies' divisions on
+    his ground, else the divisions seen near our border. The divisions not seen are taken for as strong as those seen, but rested.
     (Until 2026-12-24 for as strong as ours: an army of half the strength per division looked equal
     to ours, and no offensive began.)"""
     units = own_divisions(doc)
@@ -328,9 +344,10 @@ def force_ratio(doc: dict, tag: str, our_ids: list[int], world=None) -> dict:
     if world is not None:
         try:
             enemy_n = world.division_count(tag)
+            enemy_n = None if enemy_n is None else enemy_n + guests(doc, tag, world)
         except Exception:
             enemy_n = None
-    if enemy_n:
+    if enemy_n and enemy_n > 0:
         if len(seen) >= SAMPLE_MIN:
             each = sum(hp for hp, _ in seen) / len(seen) / HP_PER_BATTALION
         else:  # nobody seen yet: as an average of ours (infantry-like)
@@ -351,11 +368,7 @@ def force_ratio(doc: dict, tag: str, our_ids: list[int], world=None) -> dict:
 def execution_mode(ratio: float | None) -> str:
     if ratio is None:
         return "balanced"
-    if ratio >= RUSH_RATIO:
-        return "rush"
-    if ratio >= BALANCED_RATIO:
-        return "balanced"
-    return "careful"
+    return "rush" if ratio >= RUSH_RATIO else "careful"
 
 
 # ------------------------------------------------------------------ air

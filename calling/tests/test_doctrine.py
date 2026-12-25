@@ -15,6 +15,7 @@ sys.path[:0] = [str(ROOT / "calling"), str(ROOT / "scripts")]
 import doctrine  # noqa: E402
 import orbat  # noqa: E402
 import staff  # noqa: E402
+import world_live  # noqa: E402
 
 
 class GameTimeTest(unittest.TestCase):
@@ -170,6 +171,48 @@ class OpeningTest(unittest.TestCase):
         self.bars = {9: [], 8: []}
         self.orders()
         self.assertEqual([n["force_ratio"]["ratio"] for n in self.notes if "force_ratio" in n], [round(42 / 40, 2), 0.5])
+
+
+class AlliesTest(unittest.TestCase):
+    """Two enemies on one side: the divisions of the first hold the ground of the second."""
+
+    def setUp(self):
+        self.world = world_live.LiveWorld.__new__(world_live.LiveWorld)
+        self.world._enemies = ["AAA", "BBB"]
+        self.world._bars_of = {"AAA": [(1, 100.0, 50.0), (8, 100.0, 40.0), (8, 100.0, 30.0), (9, 100.0, 20.0)],  # province, hit points, org
+                               "BBB": [(77, 150.0, 60.0)]}
+        self.world.division_count = {"AAA": 40, "BBB": 1}.get
+        ours = {"unit_id": 1, "province_id": 5, "organization": 60, "strength": {"current": 200.0, "max": 200.0},
+                "template": {"battalions": [{"type": "infantry", "count": 8}]}}
+        self.doc = {"world": {"own_units": [ours], "visible_units": [{"unit_id": 5, "owner": {"tag": "AAA"}, "province_id": 8}]},
+                    "_ext": {"enemy_border": [{"province_id": p, "controller": {"tag": t}} for p, t in ((1, "AAA"), (8, "BBB"), (9, "BBB"), (10, "BBB"))]}}
+
+    def test_ground_held_by_an_ally_is_not_empty(self):
+        self.assertEqual(doctrine.front_seen(self.doc, self.world, "BBB"), {8: 2, 9: 1})
+        self.assertEqual(doctrine.front_seen(self.doc, self.world, "AAA"), {1: 1})
+        self.assertEqual(doctrine.all_seen(self.doc, self.world), {1: 1, 8: 2, 9: 1})
+        self.assertEqual(doctrine.front_org(self.doc, self.world, "BBB"), {8: 70.0, 9: 20.0})
+
+    def test_without_the_live_reader_those_in_battle_are_known(self):
+        self.assertEqual(doctrine.front_seen(self.doc, None, "BBB"), {8: 1})
+        self.assertEqual(doctrine.front_seen(self.doc, None, "AAA"), {})
+
+    def test_they_count_in_the_force_ratio(self):
+        weak, strong = (staff.force_ratio(self.doc, t, [1], self.world) for t in ("BBB", "AAA"))
+        self.assertEqual((weak["enemy_divisions"], weak["enemy_seen"]), (4, 3))  # his own one and three guests
+        self.assertEqual((strong["enemy_divisions"], strong["enemy_seen"]), (40, 1))
+
+    def test_who_is_at_war_with_us_is_read_in_one_go(self):
+        memory = {100 + 0xF88: 0x20000, 0x20008: 0x30000, 0x30000: 0, 0x30008: 0x40000, 0x30010: 0x50000, 0x30018: 0x60000,
+                  0x402E8: 0x70000, 0x502E8: 0, 0x602E8: 0x80000, 0x70049: 0, 0x80049: 1}  # a war, none, one that is over
+        read = lambda a, n: b"".join((memory[a + k] if n > 1 else memory[a]).to_bytes(min(n, 8), "little") for k in range(0, n, 8))
+        world = world_live.LiveWorld(mock.Mock(country=100, countries=lambda: [0] * 4, tag="WXYZ".__getitem__, p=mock.Mock(read=read)))
+        self.assertEqual(world.enemies(), ["X"])
+
+
+class ModeTest(unittest.TestCase):
+    def test_the_plans_rush_with_a_clear_lead_and_are_careful_without(self):
+        self.assertEqual([staff.execution_mode(r) for r in (None, 1.6, 1.4, 0.9)], ["balanced", "rush", "careful", "careful"])
 
 
 class FrontTest(unittest.TestCase):
