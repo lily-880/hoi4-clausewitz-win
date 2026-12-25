@@ -94,6 +94,83 @@ class TraitsTest(unittest.TestCase):
         self.assertEqual([o["trait"] for o in doctrine._traits(doc, self.pview, self.table, {})], [first])
 
 
+class OpeningTest(unittest.TestCase):
+    """The first orders of a war against two countries: one with a long front and strips of ground
+    elsewhere, one with a short front."""
+
+    def setUp(self):
+        self.war(strips=4)
+
+    def war(self, strips):
+        size = {"AAA/0": 30, **{f"AAA/{k + 1}": 3 for k in range(strips)}, "BBB/0": 4}
+        secs, self.at, units = [], {}, []
+        for k, (key, n) in enumerate(size.items()):
+            secs.append({"key": key, "enemy": key[:3], "region": k, "role": "offensive", "provinces": list(range(100 * k, 100 * k + n)),
+                         "centre": (0.0, 0.0), "axis": (1.0, 0.0), "at_war": True, "divisions_now": n})
+            self.at[key] = list(range(1000 * k + 1, 1000 * k + 1 + n))
+            units += [{"unit_id": i, "province_id": None, "organization": 60, "strength": {"current": 200.0, "max": 200.0},
+                       "template": {"battalions": [{"type": "infantry", "count": 8}]}} for i in self.at[key]]
+        self.doc = {"world": {"own_units": units, "leaders": [{"leader_id": i, "skill": 3} for i in range(1, 12)]},
+                    "_ext": {"enemy_border": [{"province_id": 9, "controller": {"tag": "AAA"}}, {"province_id": 8, "controller": {"tag": "BBB"}}]}}
+        self.pview = {"unassigned_leaders": [{"leader_id": i, "rank": "field_marshal" if i < 4 else "general"} for i in range(1, 12)]}
+        self.army = {"AAA": 40, "BBB": 8}                       # divisions of the enemies
+        self.bars = {9: [(100.0, 60.0)] * 10, 8: [(200.0, 60.0)] * 4}  # those next to our ground: 4 and 8 battalions
+        for name, value in (("sections", lambda doc: secs), ("assign_to_sections", lambda doc, ids, s: self.at),
+                            ("deep_target", lambda doc, front, tag, world: {"target": {"AAA": 71, "BBB": 72}[tag], "capital": 70})):
+            p = mock.patch.object(staff, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def orders(self):
+        world = mock.Mock(division_count=self.army.get, bars_in=lambda tag, at: {p: self.bars[p] for p in at})
+        self.state, self.notes = {"by_leader": {}, "targets": {}, "events": [], "last": "x"}, []
+        return doctrine.opening(self.doc, self.pview, world, self.state, self.notes)
+
+    def groups_and_fronts(self, rows):
+        groups = {o["ref"]: o["army_ids"] for o in rows if o["type"] == "create_army_group"}
+        fronts = {o["army_id"]: o["enemy"] for o in rows if o["type"] == "front_line"}
+        size = {"@" + o["ref"]: len(o["unit_ids"]) for o in rows if o["type"] == "create_army"}
+        return groups, fronts, size
+
+    def test_a_group_of_one_army_joins_another(self):
+        rows = self.orders()
+        groups, fronts, size = self.groups_and_fronts(rows)
+        self.assertEqual({k: len(v) for k, v in groups.items()}, {"G1": 5, "G3": 2})  # 7 armies, two marshals
+        self.assertEqual({a for a, n in size.items() if n == 3}, {a for a in fronts if a.startswith("@A")})  # the strips
+        self.assertEqual((fronts["@G1"], fronts["@G3"]), ("AAA", "BBB"))
+        self.assertFalse([o for o in rows if o["type"] == "promote"])
+
+    def test_a_group_with_no_army_on_the_main_front_has_no_plan(self):
+        self.war(strips=7)
+        rows = self.orders()
+        groups, fronts, size = self.groups_and_fronts(rows)
+        self.assertEqual({k: len(v) for k, v in groups.items()}, {"G1": 5, "G2": 5})  # the one against BBB joined the strips
+        for kind in ("front_line", "offensive_line", "execution_type", "execute"):
+            self.assertNotIn("@G2", {o["army_id"] for o in rows if o["type"] == kind})
+        self.assertEqual({fronts[a] for a in groups["G2"]}, {"AAA", "BBB"})  # each its own, against its own enemy
+
+    def test_every_army_aims_at_its_own_enemy(self):
+        rows = self.orders()
+        arrows = {o["army_id"]: o["path"] for o in rows if o["type"] == "offensive_line"}
+        self.assertEqual(arrows["@G1"], [71])
+        self.assertEqual(arrows["@G3"], [72])  # led against the second enemy, with a strip of the first in it
+        self.assertEqual({tuple(v) for k, v in arrows.items() if k.startswith("@A")}, {(71,)})
+
+    def test_the_ratio_counts_all_divisions_facing_an_enemy_and_what_his_are_worth(self):
+        rows = self.orders()
+        ratio = {n["force_ratio"]["enemy"]: n["force_ratio"]["ratio"] for n in self.notes if "force_ratio" in n}
+        self.assertEqual(ratio, {"AAA": round(42 * 8 / (40 * 4), 2), "BBB": round(4 * 8 / (8 * 8), 2)})
+        on = {o["army_id"] for o in rows if o["type"] == "execute"}
+        self.assertIn("@G1", on)
+        self.assertNotIn("@G3", on)  # half as strong as the second enemy: no offensive there
+        self.assertEqual(len(on), 5)  # the main front and the four strips
+
+    def test_nobody_seen_yet_they_count_as_ours(self):
+        self.bars = {9: [], 8: []}
+        self.orders()
+        self.assertEqual([n["force_ratio"]["ratio"] for n in self.notes if "force_ratio" in n], [round(42 / 40, 2), 0.5])
+
+
 class NewArmyTest(unittest.TestCase):
     """Five free divisions stand at the border with BBB, two at that with AAA."""
 

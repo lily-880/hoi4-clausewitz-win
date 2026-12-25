@@ -43,6 +43,7 @@ BATTALION_VALUE = {
     "motorized_rocket_brigade": 1.5, "militia": 0.6, "irregular_infantry": 0.6,
 }
 HP_PER_BATTALION = 25.0           # an enemy division seen only by its hit points
+SAMPLE_MIN = 3                    # enemy divisions seen from which the others of that army are judged
 
 
 def unit_value(u: dict) -> float:
@@ -55,12 +56,6 @@ def unit_value(u: dict) -> float:
     ratio = (st.get("current") / st["max"]) if st.get("max") else (st.get("equipment_ratio") or 1.0)
     org = u.get("organization") or 0
     return base * max(0.2, min(1.0, ratio)) * (0.5 + 0.5 * min(1.0, org / 60.0))
-
-
-def enemy_value(u: dict) -> float:
-    hp = (u.get("strength") or {}).get("current") or 0
-    org = u.get("organization") or 0
-    return hp / HP_PER_BATTALION * (0.5 + 0.5 * min(1.0, org / 60.0))
 
 
 def is_armor(u: dict) -> bool:
@@ -287,15 +282,35 @@ def deep_target(doc: dict, front_provs: list[int], tag: str, world) -> dict | No
 
 
 # ------------------------------------------------------------------ force ratio
+def enemy_sample(doc: dict, tag: str, world=None) -> list[tuple[float, float]]:
+    """(hit points, organisation) of the divisions of `tag` a player sees: those standing next to ground we
+    hold, both bars of their counters (read live), and those fighting us elsewhere."""
+    border = {e["province_id"] for e in (doc.get("_ext") or {}).get("enemy_border") or []
+              if (e.get("controller") or {}).get("tag") == tag}
+    rows: list[tuple[float, float]] = []
+    reader = getattr(world, "bars_in", None)
+    if reader and border:
+        try:
+            rows = [r for v in reader(tag, border).values() for r in v]
+        except Exception:  # noqa: BLE001 - those in our battles are known anyway
+            rows = []
+    at = border if rows else set()
+    return rows + [((u.get("strength") or {}).get("current") or 0, u.get("organization") or 0)
+                   for u in (doc.get("world") or {}).get("visible_units", [])
+                   if (u.get("owner") or {}).get("tag") == tag and u.get("province_id") not in at]
+
+
 def force_ratio(doc: dict, tag: str, our_ids: list[int], world=None) -> dict:
     """Our divisions facing `tag` against the enemy's. Enemy strength: its whole army if the
     world adapter can count it (what a player reads in the country view), else the divisions
-    seen near our border."""
+    seen near our border. The divisions not seen are taken for as strong as those seen, but rested.
+    (Until 2026-12-24 for as strong as ours: an army of half the strength per division looked equal
+    to ours, and no offensive began.)"""
     units = own_divisions(doc)
     ours = [units[i] for i in our_ids if i in units]
     our_val = sum(unit_value(u) for u in ours)
-    seen = [u for u in (doc.get("world") or {}).get("visible_units", [])
-            if (u.get("owner") or {}).get("tag") == tag]
+    seen = enemy_sample(doc, tag, world)
+    seen_val = sum(hp / HP_PER_BATTALION * (0.5 + 0.5 * min(1.0, org / 60.0)) for hp, org in seen)
     row = {"enemy": tag, "our_divisions": len(ours), "our_value": round(our_val, 1),
            "enemy_seen": len(seen)}
     enemy_n = None
@@ -305,14 +320,15 @@ def force_ratio(doc: dict, tag: str, our_ids: list[int], world=None) -> dict:
         except Exception:
             enemy_n = None
     if enemy_n:
-        # an enemy division counted but not seen: valued as an average of ours (infantry-like)
-        avg = (our_val / len(ours)) if ours else 9.0
-        seen_val = sum(enemy_value(u) for u in seen)
+        if len(seen) >= SAMPLE_MIN:
+            each = sum(hp for hp, _ in seen) / len(seen) / HP_PER_BATTALION
+        else:  # nobody seen yet: as an average of ours (infantry-like)
+            each = min((our_val / len(ours)) if ours else 9.0, 9.0)
         unseen = max(0, enemy_n - len(seen))
-        row.update(enemy_divisions=enemy_n, enemy_value=round(seen_val + unseen * min(avg, 9.0), 1),
+        row.update(enemy_divisions=enemy_n, enemy_value=round(seen_val + unseen * each, 1),
                    source="enemy army count + divisions seen")
     elif seen:
-        row.update(enemy_divisions=len(seen), enemy_value=round(sum(enemy_value(u) for u in seen), 1),
+        row.update(enemy_divisions=len(seen), enemy_value=round(seen_val, 1),
                    source="divisions seen only (lower bound)")
     else:
         row.update(enemy_divisions=None, enemy_value=None, source="unknown")

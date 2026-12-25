@@ -92,6 +92,8 @@ def decide(input_doc: dict, hook=None, log_dir: Path = LOG_DIR, tag: str = "è§„å
     s = lt.Session(check_sha=False)
     state = doctrine.load_state(input_doc)
     reset = _reset_run_tables() if state.get("new_run") else []
+    if state.get("new_run"):
+        input_doc.pop("feedback", None)  # the receipts are those of the last run, perhaps of another war
     pview = po.view(input_doc, s)
     world = world_live.LiveWorld(s)
     home.survey(input_doc, world)  # first of all: cities of our own in enemy hands are no targets

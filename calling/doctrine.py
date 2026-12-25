@@ -250,14 +250,23 @@ def opening(doc: dict, pview: dict, world, state: dict, notes: list) -> list[dic
     state["defense_units"] = sorted(u for a in armies if a["role"] != "offensive" for u in a["units"])
     # army groups: per enemy; the attack's main section first, exclaves join while there is room
     groups = []
+    main_of = {}
     for enemy in dict.fromkeys(a["enemy"] for a in armies):
         mine = [a for a in armies if a["enemy"] == enemy]
         role = mine[0]["role"]
-        main_sec = max((s for s in secs if s["enemy"] == enemy), key=lambda s: len(s["provinces"]))
+        main_sec = main_of[enemy] = max((s for s in secs if s["enemy"] == enemy), key=lambda s: len(s["provinces"]))
         mine.sort(key=lambda a: a["section"] != main_sec["key"])
         for k in range(0, len(mine), staff.GROUP_MAX):
             groups.append({"ref": f"G{len(groups) + 1}", "armies": mine[k:k + staff.GROUP_MAX], "role": role,
                            "enemy": enemy, "main_section": main_sec["key"]})
+    # a group of one attacking army costs a field marshal (a promotion 40 command power) and does nothing for it:
+    # the army joins another attacking group that has room, one whose armies have fronts of their own first
+    for g in [g for g in groups if g["role"] == "offensive"]:
+        room = [x for x in groups if x is not g and x["role"] == "offensive" and len(x["armies"]) < staff.GROUP_MAX]
+        if room and len(g["armies"]) == 1:  # another may have joined it in the meantime
+            to = min(room, key=lambda x: (any(a["section"] == x["main_section"] for a in x["armies"]), len(x["armies"])))
+            to["armies"].extend(g["armies"])
+            groups.remove(g)
     # leaders
     scores = staff.leader_scores(doc)
     pool = [l for l in pview.get("unassigned_leaders", []) if l.get("leader_id") in scores]
@@ -304,46 +313,47 @@ def opening(doc: dict, pview: dict, world, state: dict, notes: list) -> list[dic
         if g["leader_id"] is not None:
             state["by_leader"][str(g["leader_id"])] = {"role": g["role"], "enemy": g["enemy"],
                                                        "section": g["main_section"], "kind": "group"}
-    # fronts, arrows, execution
+    # per enemy: one deep target, and the force ratio of all our divisions facing it
+    deep, ratios = {}, {}
+    for enemy in dict.fromkeys(a["enemy"] for a in armies if a["role"] == "offensive"):
+        deep[enemy] = staff.deep_target(doc, _own_front_provinces(doc, main_of[enemy]), enemy, world)
+        ratios[enemy] = staff.force_ratio(doc, enemy, [u for a in armies if a["role"] == "offensive" and a["enemy"] == enemy
+                                                       for u in a["units"]], world)
+        notes.append({"force_ratio": ratios[enemy]})
+        if deep[enemy]:
+            notes.append({"deep_target": dict(deep[enemy], enemy=enemy)})
+        else:
+            notes.append({"warning": f"{enemy} 找不到纵深目标"})
+        if ratios[enemy].get("ratio") is not None and ratios[enemy]["ratio"] < staff.OFFENSIVE_MIN_RATIO:
+            notes.append({"hold": f"{enemy} 方向兵力比 {ratios[enemy]['ratio']}，不发起全线进攻"})
+    # fronts, arrows, execution: the group's plan covers its armies on the main section; an army on other ground
+    # or against another enemy has a plan of its own, and a group of such armies only has none
     for g in groups:
-        main = [a for a in g["armies"] if a["section"] == g["main_section"]]
         others = [a for a in g["armies"] if a["section"] != g["main_section"]]
-        orders.append({"type": "front_line", "remember": False, "army_id": "@" + g["ref"], "enemy": g["enemy"],
-                       "reason": "规则：集团军群一条前线，沿本国领土上的整段边境"})
+        holders = [("@" + g["ref"], g["enemy"], g["leader_id"], "deep")] if len(others) < len(g["armies"]) else []
+        if holders:
+            orders.append({"type": "front_line", "remember": False, "army_id": "@" + g["ref"], "enemy": g["enemy"],
+                           "reason": "规则：集团军群一条前线，沿本国领土上的整段边境"})
         for a in others:
-            orders.append({"type": "front_line", "remember": False, "army_id": "@" + a["ref"], "enemy": g["enemy"], "section": "near_units",
-                           "reason": "规则：另一块领土上的集团军沿它所在的那段边境画自己的前线"})
+            orders.append({"type": "front_line", "remember": False, "army_id": "@" + a["ref"], "enemy": a["enemy"], "section": "near_units",
+                           "reason": "规则：不在主战线上的集团军沿它所在的那段边境画自己的前线"})
+            holders.append(("@" + a["ref"], a["enemy"], a["leader_id"], "deep_pincer"))
         if g["role"] != "offensive":
             continue
-        sec = next(s for s in secs if s["key"] == g["main_section"])
-        own = _own_front_provinces(doc, sec)
-        tgt = staff.deep_target(doc, own, g["enemy"], world)
-        ratio = staff.force_ratio(doc, g["enemy"], [u for a in g["armies"] for u in a["units"]], world)
-        notes.append({"force_ratio": ratio})
-        if not tgt:
-            notes.append({"warning": f"{g['enemy']} 找不到纵深目标"})
-            continue
-        notes.append({"deep_target": dict(tgt, group=g["ref"])})
-        holders = ["@" + g["ref"]] + ["@" + a["ref"] for a in others]
-        for h in holders:
+        for h, enemy, leader, how in holders:
+            tgt, ratio = deep[enemy], ratios[enemy].get("ratio")
+            if not tgt:
+                continue
             orders.append({"type": "offensive_line", "army_id": h, "path": [tgt["target"]],
                            "reason": f"规则：进攻线指向敌方首都（{tgt['capital']}）后方纵深的 {tgt['target']}"
-                                     + ("，与主攻钳形会合" if h != holders[0] else "")})
-        state["targets"]["leader:" + str(g["leader_id"])] = {"target": tgt["target"], "enemy": g["enemy"],
-                                                             "set": state["last"], "how": "deep"}
-        for a in others:
-            state["targets"]["leader:" + str(a["leader_id"])] = {"target": tgt["target"], "enemy": g["enemy"],
-                                                                 "set": state["last"], "how": "deep_pincer"}
-        mode = staff.execution_mode(ratio.get("ratio"))
-        for h in holders:
+                                     + ("，与主攻钳形会合" if how != "deep" else "")})
+            state["targets"]["leader:" + str(leader)] = {"target": tgt["target"], "enemy": enemy, "set": state["last"], "how": how}
+            mode = staff.execution_mode(ratio)
             orders.append({"type": "execution_type", "army_id": h, "mode": mode,
-                           "reason": f"规则：兵力比 {ratio.get('ratio')}，执行模式 {mode}"})
-        if ratio.get("ratio") is None or ratio["ratio"] >= staff.OFFENSIVE_MIN_RATIO:
-            for h in holders:
+                           "reason": f"规则：对 {enemy} 的兵力比 {ratio}，执行模式 {mode}"})
+            if ratio is None or ratio >= staff.OFFENSIVE_MIN_RATIO:
                 orders.append({"type": "execute", "army_id": h, "on": True,
                                "reason": "规则：我方明显占优，立即执行计划，全线推进"})
-        else:
-            notes.append({"hold": f"{g['enemy']} 方向兵力比 {ratio.get('ratio')}，不发起全线进攻"})
     # air: every usable wing on the main attack's army with the most armour
     wings = [w for w in pview.get("air_wings", []) if isinstance(w, dict) and w.get("wing_id") is not None]
     split = staff.air_split(wings)

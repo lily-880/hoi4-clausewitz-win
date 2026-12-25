@@ -154,24 +154,30 @@ class LiveWorld:
                 out += [a for a in struct.unpack("<" + "Q" * n2, self.p.read(d2, n2 * 8)) if _ptr(a)]
         return out
 
-    def stacks_in(self, tag: str, provinces) -> dict[int, list[float]]:
-        """The organisation of each of the country's divisions that stand in the given provinces (CArmy
-        +0x28 province, +0x428 organisation, as live_input reads them; the green bar of a counter).
+    def bars_in(self, tag: str, provinces) -> dict[int, list[tuple[float, float]]]:
+        """(strength in hit points, organisation) of each of the country's divisions that stand in the given
+        provinces (CArmy +0x28 province, +0x420 strength, +0x428 organisation, as live_input reads them;
+        the two bars of a counter).
         Fog: a player sees the units in the provinces next to its own front (their stacks are drawn
         there), so callers pass only provinces that touch ground we hold; deeper provinces stay as
         unknown as before."""
         want = set(provinces)
-        out: dict[int, list[float]] = {}
+        out: dict[int, list[tuple[float, float]]] = {}
         if not want:
             return out
         for a in self._division_ptrs(tag):
             try:
                 pid = struct.unpack("<I", self.p.read(a + 0x28, 4))[0]
                 if pid in want:
-                    out.setdefault(pid, []).append(struct.unpack("<q", self.p.read(a + 0x428, 8))[0] / 1e5)
+                    hp, org = struct.unpack("<qq", self.p.read(a + 0x420, 16))
+                    out.setdefault(pid, []).append((hp / 1e5, org / 1e5))
             except Exception:
                 continue
         return out
+
+    def stacks_in(self, tag: str, provinces) -> dict[int, list[float]]:
+        """The organisation of each of these divisions (the green bar of a counter)."""
+        return {p: [org for _, org in v] for p, v in self.bars_in(tag, provinces).items()}
 
     def divisions_in(self, tag: str, provinces) -> dict[int, int]:
         """How many of the country's divisions stand in each of the given provinces (see stacks_in)."""
