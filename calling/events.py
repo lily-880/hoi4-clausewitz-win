@@ -42,6 +42,8 @@ ASSAULT_MIN_READY = 2         # an assault is offered only when this many divisi
 ASSAULT_SCAN = 30             # provinces of a gap or pocket tried as the assault's target
 EFFORT_HOURS = 96             # a main effort lasts this long
 CUT_CHOICES = 3               # encirclements offered at once
+EFFORT_CHOICES = 3            # cities offered as the main effort
+REMEMBER = 3                  # earlier answers sent along when a question comes again
 
 
 def _cool(state: dict, key: str, now: datetime | None, hours: float = ASK_COOLDOWN_H) -> bool:
@@ -185,7 +187,7 @@ def detect(doc: dict, pview: dict, world, state: dict, paths: dict) -> list[dict
                                             "enemy": enemy, "divisions": ready[1], "hours": 72}})
             cities = [r for r in focus.outlook(doc, state, world, doctrine.defensive_units(doc, pview, state))
                       if r["enemy"] == enemy]
-            for r in cities[:2]:
+            for r in cities[:EFFORT_CHOICES]:
                 opts.append({"id": len(opts), "text": f"把集中突破的重点放在 {_city_text(r)}：{EFFORT_HOURS // 24} 天内"
                                                       f"有空的和多余的师优先派去，箭头不变",
                              "effect": {"kind": "effort", "target": r["province_id"], "hours": EFFORT_HOURS}})
@@ -215,7 +217,7 @@ def detect(doc: dict, pview: dict, world, state: dict, paths: dict) -> list[dict
     if holders and _cool(state, "cut", now):
         cuts = focus.cuts(doc, state, world, doctrine.defensive_units(doc, pview, state), CUT_CHOICES)
         if cuts:
-            opts = [{"id": 0, "text": f"规则选的：{_cut_text(cuts[0])}", "effect": {"kind": "keep"}}]
+            opts = [{"id": 0, "text": f"规则选的：{_cut_text(cuts[0])}", "effect": {"kind": "keep"}, "cut": cuts[0]["cut"]}]
             opts += [{"id": n, "text": _cut_text(o), "effect": {"kind": "cut", "cut": o["cut"]}}
                      for n, o in enumerate(cuts[1:], 1)]
             opts.append({"id": len(opts), "text": f"{ASK_COOLDOWN_H // 24} 天内不做合围，这些师都用来打城市",
@@ -283,6 +285,41 @@ def detect(doc: dict, pview: dict, world, state: dict, paths: dict) -> list[dict
             events.append({"id": "review", "kind": "例行检查", "text": "一周没有大事，检查执行模式和空军配置",
                            "facts": facts, "options": opts, "default": 0})
     return events
+
+
+def _progress(doc: dict, key: str) -> dict:
+    """Surrender progress of the enemy a question is about, or of every enemy attacked now."""
+    tags = [key.split(":")[1]] if ":" in key else doctrine.attack_targets(doc)
+    rows = (doc.get("_ext") or {}).get("surrender") or {}
+    return {t: rows[t]["progress_pct"] for t in tags if (rows.get(t) or {}).get("progress_pct") is not None}
+
+
+def remember(doc: dict, state: dict, q: dict, option: dict) -> None:
+    """Keep what was chosen on a question and how the campaign stood then (a pocket is asked about only once)."""
+    if q["id"].startswith("pocket:"):
+        return
+    rows = state.setdefault("choices", {}).setdefault(q["id"], [])
+    eff = option.get("effect") or {}
+    rows.append({"at": state.get("last"), "text": option["text"], "target": eff.get("target"), "cut": eff.get("cut") or option.get("cut"),
+                 "progress": _progress(doc, q["id"])})
+    del rows[:-REMEMBER]
+
+
+def earlier(doc: dict, state: dict, q: dict, world=None) -> list[str]:
+    """The last answers to the same question in words, with what came of them. (Japan, hybrid run 1, 2026-12-25: the
+    same city five provinces away was chosen five times in three weeks; nothing told the commander that he had already
+    tried it and that nothing had moved.)"""
+    me = ((doc.get("meta") or {}).get("player_country") or {}).get("tag")
+    now, out = _progress(doc, q["id"]), []
+    for r in (state.get("choices") or {}).get(q["id"]) or []:
+        held = world.controller_tag(r["target"]) if world is not None and type(r.get("target")) is int else None
+        end = "" if held is None else "；目标已拿下" if held == me else "；目标到现在还没有拿下"
+        if r.get("cut") and world is not None:
+            left = [p for p in r["cut"] if world.controller_tag(p) != me]
+            end = f"；切断线 {len(r['cut'])} 个省里还有 {len(left)} 个没有拿下" if left else "；切断线已全部拿下"
+        moved = "，".join(f"{t} {p}% → {now[t]}%" for t, p in (r.get("progress") or {}).items() if t in now and (p or now[t]))
+        out.append(f"{str(r.get('at'))[5:13].replace('T', ' ')}时选了：{r['text']}{end}" + (f"；投降进度从那时到现在：{moved}" if moved else ""))
+    return out
 
 
 def situation(doc: dict, pview: dict, state: dict, world=None) -> dict:

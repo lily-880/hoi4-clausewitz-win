@@ -213,6 +213,52 @@ class Hybrid(unittest.TestCase):
         rec = dh.decide_core(doc, pview, SeeingWorld(doc), {}, state, ask)
         return next((q for q in questions if q["id"] == "cut"), None), state, rec
 
+    def test_the_commander_is_told_what_he_chose_before(self):
+        doc, pview = load("mid_0911")
+        state, seen = slow_state(doc), []
+
+        def ask(situation, questions):
+            seen.append({q["id"]: dict(q["facts"]) for q in questions})
+            q, o = question_with(questions, "effort")
+            return {"reply": {"choices": [{"event_id": q["id"], "option": o["id"], "reason": "x"}]}}
+        rec = dh.decide_core(doc, pview, FakeWorld(doc), {}, state, ask)
+        q = next(q for q in rec["questions"] if q["id"].startswith("slow:"))
+        target = state["main_effort"]["target"]
+        self.assertNotIn("以前的选择", seen[0][q["id"]])  # never asked before
+        doc, pview = load("mid_0911")
+        then = doc["_ext"]["surrender"]["POL"]["progress_pct"]
+        doc["_ext"]["surrender"]["POL"]["progress_pct"] = then + 0.4
+        doc["meta"]["game_time"]["day"] += 5
+        state["progress"]["POL"][-1][1] = then
+        dh.decide_core(doc, pview, FakeWorld(doc), {}, state, ask)
+        said = seen[1][q["id"]]["以前的选择"]
+        self.assertEqual(len(said), 1)
+        self.assertIn(f"把集中突破的重点放在 {target}", said[0])
+        self.assertIn("目标到现在还没有拿下", said[0])
+        self.assertIn(f"POL {then}% → {then + 0.4}%", said[0])
+        self.assertIn("以前的选择", dh.PROMPT_FILE.read_text(encoding="utf-8"))
+
+    def test_an_earlier_encirclement_says_how_much_of_the_cut_is_ours(self):
+        doc, _ = load("mid_0911")
+        world, state = FakeWorld(doc), {"last": "1939-09-11T01:00:00"}
+        cut = [e["province_id"] for e in doc["_ext"]["enemy_border"]][:3]
+        for option in ({"effect": {"kind": "keep"}, "cut": cut}, {"effect": {"kind": "cut", "cut": cut}}):  # the rules' own or another
+            state.pop("choices", None)
+            dh.ev.remember(doc, state, {"id": "cut"}, {"text": "沿线切断", **option})
+            self.assertIn("切断线 3 个省里还有 3 个没有拿下", dh.ev.earlier(doc, state, {"id": "cut"}, world)[0])
+        world.c.update({p: doc["meta"]["player_country"]["tag"] for p in cut})
+        self.assertIn("切断线已全部拿下", dh.ev.earlier(doc, state, {"id": "cut"}, world)[0])
+
+    def test_only_the_last_answers_are_kept(self):
+        doc, _ = load("mid_0911")
+        state = {"last": "1939-09-11T01:00:00"}
+        for n in range(5):
+            dh.ev.remember(doc, state, {"id": "slow:POL"}, {"text": f"第 {n} 次", "effect": {"kind": "keep"}})
+            dh.ev.remember(doc, state, {"id": "pocket:POL:7"}, {"text": "x", "effect": {"kind": "keep"}})
+        self.assertEqual([r["text"] for r in state["choices"]["slow:POL"]], ["第 2 次", "第 3 次", "第 4 次"])
+        self.assertEqual(set(state["choices"]), {"slow:POL"})  # a pocket is asked about only once
+        self.assertEqual(len(dh.ev.earlier(doc, state, {"id": "slow:POL"})), 3)
+
     def test_the_chosen_encirclement_is_worked_on_and_kept(self):
         q, state, rec = self.beat_with_cuts("cut")
         self.assertEqual(q["options"][0]["effect"], {"kind": "keep"})

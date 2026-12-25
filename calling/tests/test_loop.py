@@ -85,5 +85,22 @@ class FinishTest(unittest.TestCase):
         self.assertEqual(loop.stopped_resisting({"AAA"}, {"AAA": 60}, {"AAA": 99.0}, war, self.CLOCK), [])
 
 
+class DefeatTest(unittest.TestCase):
+    """The campaign is over as well when our own country has capitulated."""
+
+    def told(self, session):
+        with mock.patch.dict(sys.modules, {"live_trial": mock.Mock(Session=session)}):
+            return loop.surrendered()
+
+    def test_the_flag_the_game_sets(self):
+        for flag, want in ((1, True), (0, False)):
+            memory = {100 + 0xF88: (0x2000).to_bytes(8, "little"), 0x2000 + 0x328: bytes([flag])}
+            s = mock.Mock(country=100, p=mock.Mock(read=lambda a, n: memory[a]))
+            self.assertEqual(self.told(mock.Mock(return_value=s)), want)
+
+    def test_a_closed_game_is_no_defeat(self):
+        self.assertFalse(self.told(mock.Mock(side_effect=RuntimeError("no game"))))
+
+
 if __name__ == "__main__":
     unittest.main()

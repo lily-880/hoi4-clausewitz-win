@@ -147,6 +147,19 @@ def target_state(targets: set[str]) -> dict:
     return out
 
 
+def surrendered() -> bool:
+    """Has our own country capitulated? The flag the game sets then (live_input.surrender_of reads it for the enemies);
+    our divisions are gone, there is nothing left to command."""
+    import live_trial as lt
+
+    try:
+        s = lt.Session(check_sha=False)
+        relations = int.from_bytes(s.p.read(s.country + 0xF88, 8), "little")
+        return bool(relations and s.p.read(relations + 0x328, 1)[0])
+    except Exception:  # the game is closed
+        return False
+
+
 def run_age_hours(clock: dict, state_file: Path | None = None) -> float:
     """Game hours since the rule commander took this save over (rules_state.json: `start`, and `last`
     = its latest beat). A date before the latest beat means an earlier save was loaded: a new run."""
@@ -243,6 +256,7 @@ def main(argv=None) -> int:
     prev_ext = None
     prev_measured = None
     failed = 0  # beats in a row that failed
+    beaten = None  # between which two readings our own country gave up
     home: dict = {}
     try:
         import live_trial as lt0
@@ -296,6 +310,8 @@ def main(argv=None) -> int:
                    "pause": clock.get("pause"),
                    "target_provinces": counts, "target_surrender_pct": surr, "target_war": war,
                    "home_lost": tick.get("home_lost"),
+                   "own_surrender_pct": (ext.get("own_surrender") or {}).get("progress_pct"),
+                   "own_provinces": ext.get("own_controlled_provinces"),
                    "peace_conferences": ext.get("peace_conferences"),  # while there is one nobody capitulates
                    "orders_ok": sum(1 for e in executed if e.get("ok")),
                    "orders_refused": sum(1 for e in executed if not e.get("ok")),
@@ -323,6 +339,11 @@ def main(argv=None) -> int:
                                              ensure_ascii=False, indent=2), encoding="utf-8")
                 if a.save_moments and clock.get("pause") == 1:
                     save_moment(row["game"], [{"kind": "目标停止抵抗"}])
+                break
+            if surrendered():
+                beaten = {"after": prev_measured or measured, "by": row["game"]}
+                STATUS.write_text(json.dumps({"last": row, "score": score, "scores": scores, "own_country_surrendered": beaten,
+                                              "home_lost": home}, ensure_ascii=False, indent=2), encoding="utf-8")
                 break
             prev_measured = measured or prev_measured
             if moments and clock.get("pause") == 1 and a.save_moments:
@@ -353,7 +374,7 @@ def main(argv=None) -> int:
             lt.set_clock(False)
         except BaseException:
             pass
-    print(json.dumps({"score": score, "scores": scores, "home_lost": home}, ensure_ascii=False))
+    print(json.dumps({"score": score, "scores": scores, "own_country_surrendered": beaten, "home_lost": home}, ensure_ascii=False))
     return 0
 
 

@@ -26,6 +26,8 @@ DEEP_TARGET_DEPTH = 1.33          # past the capital, in units of the distance f
 ARMY_MAX = 24                     # divisions one general commands at full effect
 GROUP_MAX = 5                     # armies one field marshal commands
 DEFENSE_MARGIN_PER = 4            # one extra division per this many defended border provinces
+CAREFUL_MAX_FORT = 5              # the game's PLAN_EXECUTE_CAREFUL_MAX_FORT and its AI's ...
+FORTIFIED_SHARE = 0.5             # ... FORTIFIED_RATIO_TO_CONSIDER_A_FRONT_FORTIFIED
 RUSH_RATIO = 1.5                  # force ratio from which plans run in rush mode (the user's 26-day
                                   # demo ran rush at 104 against 64 divisions, value ratio 1.65)
                                   # ... below: careful, the attacks are ours to concentrate (focus.py). In balanced
@@ -365,7 +367,16 @@ def force_ratio(doc: dict, tag: str, our_ids: list[int], world=None) -> dict:
     return row
 
 
-def execution_mode(ratio: float | None) -> str:
+def fortified(forts) -> bool:
+    """Is a line with forts of these levels fortified as a whole? Careful plans leave the strong forts alone."""
+    return bool(forts) and sum(1 for x in forts if x >= CAREFUL_MAX_FORT) >= FORTIFIED_SHARE * len(forts)
+
+
+def execution_mode(ratio: float | None, forts=()) -> str:
+    """How the plans attack. `forts`: the levels of those in the enemy's provinces on this front; against a
+    fortified line no lead in numbers is enough to rush (the seven provinces of France next to Germany have level 10)."""
+    if fortified(forts):
+        return "careful"
     if ratio is None:
         return "balanced"
     return "rush" if ratio >= RUSH_RATIO else "careful"

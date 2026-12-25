@@ -41,6 +41,9 @@ GUARD_SHARE = 0.12    # at most this share of our divisions stands guard ...
 GUARD_MIN = 4         # ... but so many may in any case
 CITY = 3              # victory points of a city taken from the enemy that gets a guard; attacked, it is relieved ...
 CITY_RELIEF = 5       # ... from this many on
+GAIN_POINTS = 1.9     # victory points that one per cent of an enemy's surrender counts for: in China a city of 10 points is
+                      # 5.4 %, in a small country a town with a single one is as much (Guangxi, Japan run 6, 1939-09-03: two
+                      # such towns stood empty, an enemy division walked in, his surrender went back from 45 to 34 %)
 GUARD_H = 72.0        # hours' march a guard is called from
 KEEP_H = 24.0         # a guard stays this long after the danger is over
 RELIEF_H = 120.0      # hours' march divisions are called from to lost or attacked home ground
@@ -113,6 +116,15 @@ def survey(doc: dict, world=None) -> dict:
     points = getattr(world, "victory_points", None)
     if points:  # the capture has no row for a province far from our divisions, such as a city we took and left
         worth.update({p: points(p) for p in held if p not in worth})
+    surrender = ext.get("surrender") or {}
+
+    def value(p: int) -> float:
+        """What we took from an enemy: its victory points, or what he would get back with it if that is more."""
+        r = (surrender.get(owner(p)) if owner else None) or {}
+        back = 0.0 if r.get("capitulated") else (r.get("per_province_gain_pct") or 0.0) * (10 * worth.get(p, 0) + 1)
+        return max(worth.get(p, 0), round(GAIN_POINTS * back, 1))
+
+    worth.update({p: value(p) for p in held if p not in border})
     cities = [p for p in held if p not in border and worth.get(p, 0) >= CITY]
     doc["_home"] = {"lost": lost, "border": border, "cities": cities, "ground": ground,
                     "worth": {p: worth.get(p, 0) for p in border + cities}}

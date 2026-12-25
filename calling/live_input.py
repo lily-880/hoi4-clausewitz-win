@@ -604,6 +604,13 @@ def _capture_once():
                    'per_province_gain_pct': round(ONE * 100 / total / lim, 3) if total > 0 and lim > 0 else None}
             if i(co + 0xc) > 0:
                 row['approximate'] = True
+            # two flags of the country (2026-12-25): it has capitulated (its army is gone; the war goes on for it until
+            # every major of its faction that fights the same enemy has capitulated too, only then a peace conference
+            # begins); it sits in a conference, and is not asked again whether it gives up
+            if p.read(q(co + 0xf88) + 0x328, 1)[0]:
+                row['capitulated'] = True
+            if p.read(co + 0x1458, 1)[0]:
+                row['in_peace_conference'] = True
             return row, total, lim
         surrender, _surr_scale = {}, {}
         for c in foes:
@@ -613,6 +620,10 @@ def _capture_once():
                 _surr_scale[c] = (total_, lim_)
             except Exception:
                 continue
+        try:  # ... and how near our own country is to it: the commander of the weaker side has to know
+            own_surrender = surrender_of(me)[0]
+        except Exception:
+            own_surrender = None
         # The game's check for a capitulation (0x729270) returns at once while any peace conference is in progress
         # ([game state + 0x4e0] + 0x14, the number of them): until it ends nobody in the world gives up, however
         # much he has lost.
@@ -753,6 +764,7 @@ def _capture_once():
                              for k, v in sorted(enemy_border.items())],
             'enemy_controlled_provinces': foe_counts,
             'surrender': surrender,
+            'own_surrender': own_surrender,
             'peace_conferences': conferences,
             'own_controlled_provinces': sum(1 for v in controller.values() if v == me),
             'own_watch_border': sorted(own_watch),

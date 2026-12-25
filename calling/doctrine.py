@@ -204,6 +204,12 @@ def attack_targets(doc: dict) -> list[str]:
     return prim + [t for t in at_war if t not in prim]
 
 
+def _forts(doc: dict, enemy: str) -> list[int]:
+    """The levels of the forts in this enemy's provinces next to ours, 0 where there is none."""
+    return [e.get("fort_level") or 0 for e in (doc.get("_ext") or {}).get("enemy_border", [])
+            if (e.get("controller") or {}).get("tag") == enemy]
+
+
 def _has_front(f: dict) -> bool:
     return any(x.get("front_provinces") for x in f.get("fronts") or [])
 
@@ -355,7 +361,7 @@ def opening(doc: dict, pview: dict, world, state: dict, notes: list) -> list[dic
                            "reason": f"规则：进攻线指向敌方首都（{tgt['capital']}）后方纵深的 {tgt['target']}"
                                      + ("，与主攻钳形会合" if how != "deep" else "")})
             state["targets"]["leader:" + str(leader)] = {"target": tgt["target"], "enemy": enemy, "set": state["last"], "how": how}
-            mode = staff.execution_mode(ratio)
+            mode = staff.execution_mode(ratio, _forts(doc, enemy))
             state.setdefault("modes", {})[enemy] = mode
             orders.append({"type": "execution_type", "army_id": h, "mode": mode,
                            "reason": f"规则：对 {enemy} 的兵力比 {ratio}，执行模式 {mode}"})
@@ -704,9 +710,9 @@ def _offensive_upkeep(doc, f, world, state, paths, notes, now, ratio: dict, camp
             done.append(x["plan_id"])
             need_exec = True
     executing = any(x.get("executing") for x in f["fronts"])
-    mode = staff.execution_mode(ratio.get("ratio"))
-    r = ratio.get("ratio")
-    if f.get("execution_type") == "rush" and r is not None and r >= 0.8 * staff.RUSH_RATIO:
+    r, forts = ratio.get("ratio"), _forts(doc, f["enemy"])
+    mode = staff.execution_mode(r, forts)
+    if f.get("execution_type") == "rush" and r is not None and r >= 0.8 * staff.RUSH_RATIO and not staff.fortified(forts):
         mode = "rush"  # hysteresis: no flapping around the threshold
     mode = (state.get("mode_override") or {}).get(key) or mode  # the commander's choice (hybrid)
     if state.setdefault("modes", {}).get(f["enemy"]) != "rush":

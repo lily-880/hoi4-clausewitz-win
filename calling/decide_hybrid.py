@@ -292,6 +292,10 @@ def decide_core(doc: dict, pview: dict, world, paths: dict, state: dict, ask=ask
     opening = not pview.get("armies")
     questions = [] if opening else pick_questions(ev.detect(doc, pview, world, state, paths))
     if questions:
+        for q in questions:  # asked before: what was chosen then and what came of it
+            past = ev.earlier(doc, state, q, world)
+            if past:
+                q["facts"] = dict(q.get("facts") or {}, **{"以前的选择": past})
         situation = ev.situation(doc, pview, state, world)
         answer = ask(situation, questions)
         rec["model_call"] = {k: v for k, v in answer.items() if k != "reply"}
@@ -302,6 +306,7 @@ def decide_core(doc: dict, pview: dict, world, paths: dict, state: dict, ask=ask
             opt = next(o for o in q["options"] if o["id"] == c["option"])
             eff = apply_choice(doc, q, opt, state, pview, now)
             state["asked"][q["id"]] = state.get("last")
+            ev.remember(doc, state, q, opt)
             state.setdefault("events", []).append({"at": state.get("last"), "kind": "choice", "event": q["id"],
                                                    "option": c["option"], "source": c["source"]})
             rec["effects"].append(dict(eff, event_id=q["id"]))

@@ -34,8 +34,8 @@ run 4 (1939-09-07 .. 09-09) one enemy division attacked a province next to the c
 21 divisions of ours in it counted as defenders and none of them attacked the capital, which had
 one tired defender and would have ended the war. The defence keeps HOLD divisions per attacker.
 
-Forts, supply, air support and the like show in what a battle really took since the last beat:
-the measured pace corrects the estimate for that province.
+Forts count with the game's own formula. Supply, air support and the like show in what a battle
+really took since the last beat: the measured pace corrects the estimate for that province.
 
 Near the end only some points are missing and not every city is needed: the cities that make them
 up soonest count more, the slowest of them most, because it decides the day of surrender (hybrid run
@@ -74,6 +74,10 @@ PACE = {"plains": 3.0, "desert": 3.0, "forest": 2.8, "jungle": 2.5, "hills": 3.5
 PACE_DEFAULT = 2.8
 RIVER = {"plains": 0.85, "forest": 0.7, "hills": 0.4, "urban": 0.3}
 RIVER_DEFAULT = 0.5
+# a fort takes this share of the attack for each of its levels; every direction beyond the first makes up for one level,
+# but not for the last one; the game's sum would come to nothing against level 7 and more, so much is left at least
+FORT = 0.15
+FORT_LEFT = 0.1
 # (width of the first direction, width each further one adds): common/terrain/00_terrain.txt
 WIDTH = {"plains": (70, 35), "desert": (70, 35), "forest": (60, 30), "jungle": (60, 30), "hills": (70, 35),
          "mountain": (50, 25), "marsh": (50, 25), "urban": (80, 40)}
@@ -110,7 +114,11 @@ STALL_LEFT = 16.0             # ... and has so many days to go at the rate his o
                               # 339 such cases with fewer than FORCE divisions of ours, in four runs of two wars, 17 were
                               # won within the next 8 days (with FORCE or more in Poland 22 of 37)
 STALL_ORG = 30.0              # with less he is as good as beaten
-REST_DAYS = 5.0               # where we broke off, nobody attacks again for so long but FORCE divisions together
+HOPELESS = 0.75               # ... and so many points of organisation left for each one of the attackers': then FORCE and
+                              # more stop as well (four Japanese runs: 0 of 34 such cases were won within 8 days; with
+                              # less, these and two Polish runs, 31 of 66)
+REST_DAYS = 5.0               # where we broke off, nobody attacks again for so long but FORCE divisions together, and
+                              # enough of them for what he has left
 HOLD = 1.5                    # divisions a defence keeps for every attacker ...
 HOLD_MIN = 2                  # ... and at least; as many stay in a province that closes a pocket (one while the
                               # chain has gaps: in two Japanese runs one division held 2000 province days without a loss)
@@ -165,15 +173,17 @@ def value_of(pid: int, cities: list[tuple], pocket: set[int], seen: dict | None 
     return v
 
 
-def front_strength(dry: int, wet: int, directions: int, terrain: str | None, width: float = DIVISION_WIDTH) -> float:
+def front_strength(dry: int, wet: int, directions: int, terrain: str | None, width: float = DIVISION_WIDTH,
+                   fort: int = 0) -> float:
     """Divisions' worth of attack a battle really has: those inside the combat width, the ones not
-    crossing a river first, river crossers at their share."""
+    crossing a river first, river crossers at their share, and of all that what a fort leaves."""
     if directions <= 0 or dry + wet <= 0:
         return 0.0
     first, more = WIDTH.get(terrain or "", WIDTH_DEFAULT)
     room = (first + more * (directions - 1)) / max(1.0, width)
     d = min(float(dry), room)
-    return d + RIVER.get(terrain or "", RIVER_DEFAULT) * min(float(wet), room - d)
+    left = max(FORT_LEFT, 1.0 - FORT * max(min(1, fort), fort - (directions - 1)))
+    return left * (d + RIVER.get(terrain or "", RIVER_DEFAULT) * min(float(wet), room - d))
 
 
 def missing(surrender: dict) -> float:
@@ -223,9 +233,9 @@ def main_effort(state: dict, now: datetime | None) -> int | None:
 class _Battle:
     """One enemy province next to us: who defends, who attacks from where, days to go."""
 
-    def __init__(self, pid: int, value: float, defenders: int, org: float, terrain: str | None, width: float):
+    def __init__(self, pid: int, value: float, defenders: int, org: float, terrain: str | None, width: float, fort: int = 0):
         self.pid, self.value, self.d, self.org = pid, value, defenders, org
-        self.terrain, self.width = terrain, width
+        self.terrain, self.width, self.fort = terrain, width, fort
         self.at: dict[int, int] = {}      # our province -> divisions attacking from there
         self.wet: dict[int, bool] = {}    # our province next to it -> a river to cross
         self.speed = PACE.get(terrain or "", PACE_DEFAULT)
@@ -241,7 +251,7 @@ class _Battle:
     def strength_of(self, at: dict[int, int]) -> float:
         dry = sum(n for q, n in at.items() if not self.wet.get(q))
         wet = sum(n for q, n in at.items() if self.wet.get(q))
-        return front_strength(dry, wet, sum(1 for n in at.values() if n > 0), self.terrain, self.width)
+        return front_strength(dry, wet, sum(1 for n in at.values() if n > 0), self.terrain, self.width, self.fort)
 
     def strength(self, extra: int | None = None) -> float:
         at = dict(self.at)
@@ -370,8 +380,9 @@ class _Field:
         self.kept: set[int] = set()           # battles nobody is taken from (reinforced this beat)
         if not self.enemies:
             return
-        self.held = held = {e["province_id"]: (e.get("controller") or {}).get("tag")
-                            for e in (doc.get("_ext") or {}).get("enemy_border") or []}
+        rows = (doc.get("_ext") or {}).get("enemy_border") or []
+        self.held = held = {e["province_id"]: (e.get("controller") or {}).get("tag") for e in rows}
+        forts = {e["province_id"]: e.get("fort_level") or 0 for e in rows}
         units = {u["unit_id"]: u for u in w.get("own_units") or []}
         foes = {u["unit_id"]: u for u in w.get("visible_units") or []}
         river = {p["province_id"]: p.get("has_river_crossing") or {} for p in w.get("provinces") or []}
@@ -455,7 +466,7 @@ class _Field:
             there = (att.get(p) or set()) | (heading.get(p) or set())
             widths = [((units[u].get("template") or {}).get("combat_width") or DIVISION_WIDTH) for u in there]
             b = _Battle(p, 0.0, d, max(org, 5.0) if d else 0.0, mg.terrain(p),
-                        sum(widths) / len(widths) if widths else DIVISION_WIDTH)
+                        sum(widths) / len(widths) if widths else DIVISION_WIDTH, forts.get(p, 0))
             b.wet = {q: bool((river.get(q) or {}).get(str(p))) for q in ring}
             for u in there:
                 q = units[u].get("province_id")
@@ -465,6 +476,7 @@ class _Field:
         for b in self.battles.values():
             b.before = b.strength()
         self.fighters = att
+        self.might = {p: sum(units[u].get("organization") or 0.0 for u in us if u in units) for p, us in att.items()}
         self.stalled = _stalled(state, {p: self.battles[p].org for p, us in att.items() if us and p in self.battles}, self.now)
         self.resting = {int(p) for p, until in (state.get("rest") or {}).items() if lasts({"until": until}, self.now)}
 
@@ -771,7 +783,8 @@ class _Field:
             days = b.days()
             gain = b.rate(b.strength()) - b.rate(start)
         walkers, latest, more = self._call_up(b, moves, taken, left, take)
-        if b.d > 0 and b.pid in self.resting and b.count() < FORCE:
+        might = self.might.get(b.pid, 0.0) + sum(r["org"] for r in chosen) + sum(r["org"] for r, _ in walkers)
+        if b.d > 0 and b.pid in self.resting and (b.count() < FORCE or b.org >= HOPELESS * might):
             gain, chosen, walkers = 0.0, [], []  # we broke off there a few days ago
         elif b.d > 0 and days > b.limit:  # too few: they begin when others are on their way, or it is left
             ready = b.days() <= b.limit and walkers
@@ -836,12 +849,14 @@ def keep_posts(f: _Field, state: dict) -> list[dict]:
     """Divisions called up that are next to their target while others are still on their way: they wait there. The
     battle plan sends whoever stands idle somewhere else (rules run 7, 1939-09-04..09: 18 divisions were called to a
     city three provinces off, they came one by one, each was sent back by the plan before the next was there, and two
-    of them attacked). A march that is stopped stays stopped until the next beat (66 of 66 in our records)."""
+    of them attacked). A march that is stopped stays stopped until the next beat (66 of 66 in our records).
+    Others count that come to the same province of ours for another target (Japan run 6, 1939-09-05: two were called to
+    one province, each for a target of its own; the first was let go a day before the second was there)."""
     out, posts = [], {}
-    coming = {p for *_, p in f.sent.values()}
+    coming = {p for *_, p in f.sent.values()} | {to for _, to, _ in f.sent.values()}
     for u, (x, p, since) in sorted(f.posts.items()):
         uid = int(u)
-        if uid in f.busy or p not in coming:
+        if uid in f.busy or not {x, p} & coming:
             continue  # it has an order; or nobody else comes, then it is as free as any other
         posts[u] = [x, p, since]
         if f.routes.get(uid):
@@ -852,19 +867,25 @@ def keep_posts(f: _Field, state: dict) -> list[dict]:
 
 
 def break_off(f: _Field, state: dict) -> list[dict]:
-    """Attacks that get nowhere with fewer than FORCE divisions and nobody to help them: they stop, recover and hold
-    the line. Not where the plans rush: they would send the divisions in again at once. A careful plan does so here
-    and there as well (Japan run 3: 39 orders in 22 beats for one province, the battle went on): one order per rest."""
+    """Attacks that get nowhere with fewer than FORCE divisions, or against far more than they can wear down, and
+    nobody to help them: they stop, recover and hold the line. (Japan, hybrid run 1: three divisions attacked ten in the
+    mountains for 25 days, he had 440 points of organisation at first and 300 at the end.)
+    Not where the plans rush: they would send the divisions in again at once. A careful plan does so here and there as
+    well (Japan run 3: 39 orders in 22 beats for one province, the battle went on): one order per rest."""
     out, rest = [], {p: until for p, until in (state.get("rest") or {}).items() if lasts({"until": until}, f.now)}
     for p in sorted(f.stalled):
         b = f.battles[p]
         coming = sum(1 for *_, to in f.sent.values() if to == p)
-        if str(p) in rest or (state.get("modes") or {}).get(f.held[p]) in (None, "rush") or b.added or b.moves or b.count() + coming >= FORCE:
+        if str(p) in rest or (state.get("modes") or {}).get(f.held[p]) in (None, "rush") or b.added or b.moves:
             continue
+        few = b.count() + coming < FORCE
+        if not few and (coming or b.org < HOPELESS * f.might[p]):
+            continue
+        why = f"参战不到 {FORCE} 个师" if few else f"守军组织度还有 {b.org:.0f}、我方参战的只有 {f.might[p]:.0f}"
         rest[str(p)] = (f.now + timedelta(days=REST_DAYS)).isoformat()
         for uid in sorted(f.fighters[p] - f.busy):
             f.busy.add(uid)
-            out.append({"type": "cancel", "unit_id": uid, "reason": f"规则：进攻 {p} 已 {STALL_DAYS:.0f} 天没有进展、参战不到 {FORCE} 个师，停下休整"})
+            out.append({"type": "cancel", "unit_id": uid, "reason": f"规则：进攻 {p} 已 {STALL_DAYS:.0f} 天没有进展、{why}，停下休整"})
     state["rest"] = rest
     return out
 

@@ -214,6 +214,13 @@ class ModeTest(unittest.TestCase):
     def test_the_plans_rush_with_a_clear_lead_and_are_careful_without(self):
         self.assertEqual([staff.execution_mode(r) for r in (None, 1.6, 1.4, 0.9)], ["balanced", "rush", "careful", "careful"])
 
+    def test_nobody_rushes_against_a_fortified_line(self):
+        self.assertEqual([staff.execution_mode(3.0, f) for f in ([10] * 7, [5, 0], [4, 4], [5, 0, 0], [])],
+                         ["careful", "careful", "rush", "rush", "rush"])
+        doc = {"_ext": {"enemy_border": [{"province_id": 1, "controller": {"tag": "AAA"}, "fort_level": 7},
+                                         {"province_id": 2, "controller": {"tag": "AAA"}}, {"province_id": 3, "controller": {"tag": "BBB"}}]}}
+        self.assertEqual(doctrine._forts(doc, "AAA"), [7, 0])
+
 
 class FrontTest(unittest.TestCase):
     """Where a front can be drawn, and against whom an army turns when its enemy is out of reach."""

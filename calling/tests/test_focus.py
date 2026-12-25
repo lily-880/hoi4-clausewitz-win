@@ -121,6 +121,18 @@ class FocusTest(unittest.TestCase):
         self.assertLess(f(0, 2, 1, "urban", 20), f(0, 2, 1, "plains", 20))           # ... worse still into a city
         self.assertAlmostEqual(f(3, 5, 1, "plains", 20), 3 + 0.5 * focus.RIVER["plains"])  # the dry ones stand first
         self.assertEqual(f(0, 0, 0, "plains", 20), 0.0)
+        self.assertAlmostEqual(f(2, 0, 1, "plains", 20, 2), 2 * 0.7)      # a fort of level 2 ...
+        self.assertAlmostEqual(f(2, 0, 2, "plains", 20, 2), 2 * 0.85)     # ... attacked from two sides ...
+        self.assertAlmostEqual(f(2, 0, 4, "plains", 20, 2), 2 * 0.85)     # ... the last level stays
+        self.assertAlmostEqual(f(2, 0, 1, "plains", 20, 10), 2 * focus.FORT_LEFT)
+
+    def test_a_strong_fort_is_left_alone(self):
+        q = next(q for q in ring(TARGET) if dry(q, TARGET))
+        doc = stand(fresh(), {q: 14})
+        count = lambda: sum(1 for r in self.run_focus(copy.deepcopy(doc), self.only(TARGET))[0] if r["target"] == TARGET)
+        self.assertGreater(count(), 0)
+        next(e for e in doc["_ext"]["enemy_border"] if e["province_id"] == TARGET)["fort_level"] = 10
+        self.assertEqual(count(), 0)
 
     def test_a_province_with_an_enemy_stack_next_to_it_keeps_one_division(self):
         q = next(q for q in ring(TARGET) if dry(q, TARGET) and
@@ -615,6 +627,11 @@ class CallUpTest(unittest.TestCase):
                 units[uid].update(province_id=there, order={"path_province_ids": [self.mid, 1, 2, 3, 4]})
             else:
                 units[uid].update(province_id=self.mid, order={"path_province_ids": [there]})
+        apart = copy.deepcopy(state)  # the others come to the same province, but for another target
+        for uid in called[1:]:
+            apart["sent"][str(uid)] = [there, there, -1]
+        rows, _ = focus.focus_orders(copy.deepcopy(doc), apart, set(), self.Live({**self.counts, self.target: 9}))
+        self.assertEqual([(r["type"], r["unit_id"]) for r in rows], [("cancel", called[0])])
         rows, _ = focus.focus_orders(copy.deepcopy(doc), state, set(), live)
         self.assertEqual([(r["type"], r["unit_id"]) for r in rows], [("cancel", called[0])])
         self.assertEqual({u: v[:2] for u, v in state["posts"].items()}, {str(called[0]): [there, self.target]})
@@ -783,6 +800,17 @@ class StallTest(unittest.TestCase):
         self.assertEqual(self.beat(copy.deepcopy(state), 120, org=12.0, attackers=0, idle=2)[0], [])
         self.assertEqual(len(self.beat(copy.deepcopy(state), 120, org=12.0, attackers=0, idle=focus.FORCE)[0]), focus.FORCE)
         self.assertEqual(len(self.beat(copy.deepcopy(state), 240, org=12.0, attackers=0, idle=2)[0]), 2)
+
+    def test_many_stop_as_well_against_far_more_than_they_can_wear_down(self):
+        day, rows, ids, state = self.run_for(8, org=lambda day: 400.0 - 2 * day, attackers=focus.FORCE)
+        self.assertEqual((day, {(r["type"], r["unit_id"]) for r in rows}),
+                         (focus.STALL_DAYS, {("cancel", u) for u in ids[:focus.FORCE]}))
+        self.assertIn("守军组织度还有 392", rows[0]["reason"])
+        # as many again would get no further; once he is worn out they may
+        again = dict(attackers=0, idle=focus.FORCE)
+        self.assertEqual(self.beat(copy.deepcopy(state), 120, org=390.0, **again)[0], [])
+        self.assertEqual(len(self.beat(copy.deepcopy(state), 120, org=12.0, **again)[0]), focus.FORCE)
+        self.assertIsNone(self.run_for(6, org=lambda day: 400.0 - 2 * day, attackers=focus.FORCE, mode="rush")[0])
 
     def test_not_when_it_goes_on_well_or_enough_attack_or_the_plans_rush(self):
         self.assertIsNone(self.run_for(6, org=lambda day: 100.0 - 10 * day)[0])

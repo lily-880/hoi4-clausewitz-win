@@ -148,8 +148,21 @@ class GuardTest(unittest.TestCase):
         safe, rep = beat(home.CITY)
         self.assertNotIn(DOOR, safe["border"])
         self.assertEqual((safe["cities"], list(rep["guards"].values())), ([DOOR], [DOOR]))
-        safe, rep = beat(home.CITY - 1)
+        safe, rep = beat(1)
         self.assertEqual((safe["cities"], rep["guards"]), ([], {}))
+
+    def test_a_town_of_a_small_country_is_worth_a_guard(self):
+        # Guangxi, Japan run 6, 1939-09-03: one victory point, 5.8 % of the surrender
+        def cities(**row):
+            doc = units([(1, BACK), (2, BACK)], foes=[FOE])
+            next(p for p in doc["world"]["provinces"] if p["province_id"] == DOOR)["victory_points"] = {"value": 1}
+            doc["_ext"]["surrender"]["POL"].update(row)
+            world = World({FOE: 2})
+            world.owner_tag = lambda p: "POL" if p in LAND or p == DOOR else OTHER.get(p, "GER")
+            return home.survey(doc, world)["cities"]
+        self.assertEqual(cities(), [])
+        self.assertEqual(cities(per_province_gain_pct=0.529), [DOOR])
+        self.assertEqual(cities(per_province_gain_pct=0.529, capitulated=True), [])  # it has given up already
 
     def test_a_city_far_from_our_divisions_is_found_too(self):
         # Japan in China, 1939-08-22 .. 25: nobody stood in or near the city we had taken, the capture had no row for
