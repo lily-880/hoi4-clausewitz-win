@@ -3,11 +3,12 @@
 
     python -I scripts/play_runs.py runs.txt
 
-One game per line:  <name> <decider> <save without .hoi4> <beats> [<scenario>] [tables=<folder>]
+One game per line:  <name> <decider> <save without .hoi4> <beats> [<scenario>] [tables=<folder>] [hours=<n>]
 
     rules9   decide_rules   CC_GER_1939_08_14_base    80
     japan7   decide_rules   CC_JAP_1939_08_14_start   72   jap_1939_08
 
+A beat has 12 hours of the game, `hours` changes that (the first three days have beats of 6 at most).
 `tables` goes on with an earlier run: army_fronts.json and rules_state.json are taken from that folder first.
 To play another country of a save: make_start_save.py.
 Lines may be added while it runs. research/claude_live/HOLD stops it between two games, research/claude_live/STOP
@@ -32,7 +33,7 @@ RUNS = OUT / "runs"
 HOLD = OUT / "HOLD"
 TABLES = ROOT / "calling" / "tables"
 STATE = ("army_fronts.json", "rules_state.json", "unavailable_leaders.json")
-PACE = ["--opening-days", "3", "--opening-hours", "6", "--hours", "12", "--event-hours", "12"]
+HOURS = 12                    # of the game in a beat; at most 6 in the first three days
 CLOSING_S = 240               # a game that was closed can linger for more than a minute
 LOADING_S = 400
 
@@ -44,16 +45,18 @@ def parse(line: str) -> dict | None:
         return None
     if len(words) < 4 or not words[3].isdigit():
         raise ValueError(f"a line needs name, decider, save and beats: {line.strip()!r}")
-    more = [w for w in words[4:] if not w.startswith("tables=")]
-    if len(more) > 1:
-        raise ValueError(f"more than one scenario: {line.strip()!r}")
-    tables = [w.split("=", 1)[1] for w in words[4:] if w.startswith("tables=")]
+    said = dict(w.split("=", 1) for w in words[4:] if "=" in w)
+    more = [w for w in words[4:] if "=" not in w]
+    if len(more) > 1 or set(said) - {"tables", "hours"} or not said.get("hours", "1").isdigit():
+        raise ValueError(f"more than one scenario or an unknown word: {line.strip()!r}")
     return {"name": words[0], "decider": words[1], "save": words[2], "beats": int(words[3]),
-            "scenario": more[0] if more else None, "tables": tables[0] if tables else None}
+            "scenario": more[0] if more else None, "tables": said.get("tables"), "hours": int(said.get("hours", HOURS))}
 
 
 def loop_arguments(run: dict) -> list[str]:
-    return (["--decider", run["decider"], *PACE, "--max-ticks", str(run["beats"])]
+    h = run["hours"]
+    return (["--decider", run["decider"], "--opening-days", "3", "--opening-hours", str(min(6, h)), "--hours", str(h),
+             "--event-hours", str(h), "--max-ticks", str(run["beats"])]
             + (["--scenario", run["scenario"]] if run["scenario"] else []))
 
 

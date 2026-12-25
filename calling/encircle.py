@@ -24,8 +24,10 @@ import heapq
 import map_geometry as mg
 
 WALK = 1.3            # days to march into a province nobody holds
-FIGHT = 2.0           # more days for every defender there
-TAKEN = 17.0          # organisation an attack in earnest (6 divisions inside the width) takes a day
+TAKEN = {1: 34.0, 2: 28.0}  # organisation an attack in earnest (6 divisions in front) takes a day from so many defenders ...
+TAKEN_MORE = 18.0     # ... from more than two: what his front line parries they share (focus.massed; front lines of two runs
+                      # read from the game, 2026-12-25; one number for all, 17, made every single defender a matter of days)
+FRESH = 47.0          # organisation of a defender we cannot read
 UNSEEN = 0.3          # divisions guessed in a province we cannot see into, when the total is unknown
 MAX_COST = 16.0       # days along the whole chain
 MAX_DAYS = 9.0        # days until the chain is closed (from both ends)
@@ -51,9 +53,9 @@ def enemy_land(controller_tag, start, tags, limit: int = 4000) -> set[int]:
 def cost(p: int, seen: dict[int, int], visible: set[int], guess: float = UNSEEN, org: dict[int, float] | None = None) -> float:
     """Days to take p. `org`: organisation of the stacks a player sees; a stack that was just beaten is
     in the way for hours, a fresh one for days."""
-    if org and p in visible and p in org:
-        return WALK + org[p] / TAKEN
-    return WALK + FIGHT * (seen.get(p, 0) if p in visible else guess)
+    n = seen.get(p, 0) if p in visible else guess
+    has = org[p] if org and p in visible and p in org else FRESH * n
+    return WALK + has / (TAKEN.get(max(1, round(n)), TAKEN_MORE))
 
 
 def _chains(a: int, land: set[int], nb: dict[int, list[int]], price: dict[int, float]) -> dict[int, tuple[float, int | None]]:

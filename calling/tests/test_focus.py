@@ -171,6 +171,28 @@ class FocusTest(unittest.TestCase):
         self.assertFalse(attack(5.0, focus.TIRED_ORG - 5))   # it needs rest itself
         self.assertTrue(attack(5.0, focus.MIN_ORG + 10))
 
+    def test_a_tired_division_adds_its_weight_where_we_outweigh_him(self):
+        q = next(q for q in ring(TARGET) if dry(q, TARGET))
+        def attack(fresh_ones, org):
+            doc = stand(fresh(), {q: fresh_ones + 1})
+            doc["world"]["own_units"][0]["organization"] = org
+            tired = doc["world"]["own_units"][0]["unit_id"]
+            return any(r["unit_id"] == tired for r in self.run_focus(doc, self.only(TARGET))[0] if r["target"] == TARGET)
+        self.assertTrue(attack(3, focus.MIN_ORG - 10))
+        self.assertFalse(attack(1, focus.MIN_ORG - 10))      # two against one: an even fight, it rests
+        self.assertFalse(attack(3, focus.TIRED_ORG - 5))     # worn out
+
+    def test_near_the_end_more_cities_count_than_just_enough_and_no_cut_does(self):
+        def field(progress):
+            doc = stand(fresh(), {q: 2 for p in BORDER[:12] for q in ring(p)[:1]})
+            doc["_ext"]["surrender"]["POL"].update(progress_pct=progress, units_still_needed=None)
+            return focus._Field(doc, {}, set(), FakeLive({p: 1 for p in BORDER}))
+        gain = lambda f: sum(g for p, g, *_ in f.cities if p in f.finish)
+        far, near = field(100 - focus.SURE_FROM - 1), field(100 - focus.SURE_FROM + 1)
+        self.assertGreaterEqual(gain(far), focus.SURE_FROM + 1)
+        self.assertGreaterEqual(gain(near), focus.FINISH_SURE * (focus.SURE_FROM - 1) - 1e-6)
+        self.assertFalse(any(b.trap for b in field(100 - focus.LAST_PUSH + 1).battles.values()))
+
     def test_defenders_attack_others_but_not_those_who_attack_them(self):
         q = next(q for q in ring(TARGET) if dry(q, TARGET))
         doc = stand(fresh(), {q: 8})
@@ -775,10 +797,10 @@ class LastProvinceTest(unittest.TestCase):
             doc["_ext"]["topology"]["key_targets"] = []
             doc["_ext"]["surrender"] = {"POL": {"progress_pct": 99.9, "units_still_needed": left, "per_province_gain_pct": 0.5}}
             f = focus._Field(doc, {}, set(), FakeLive({p: (1 if p == TARGET else 9) for p in BORDER}), ())
-            self.assertEqual(len(f.finish), left if left < 4 else 0)
+            self.assertEqual(len(f.finish), {1: 2, 3: 5}.get(left, 0))  # half as many again as are missing
             value[left] = f.battles[TARGET].value
             if left == 1:
-                self.assertEqual(f.finish, {TARGET})  # the one taken soonest
+                self.assertIn(TARGET, f.finish)  # the one taken soonest
         self.assertGreater(value[1], 5 * value[40])
 
 

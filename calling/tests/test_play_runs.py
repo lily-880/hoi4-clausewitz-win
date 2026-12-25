@@ -23,6 +23,12 @@ class LineTest(unittest.TestCase):
         self.assertNotIn("--scenario", pr.loop_arguments(r))
         self.assertEqual(pr.loop_arguments(r)[-2:], ["--max-ticks", "80"])
 
+    def test_shorter_beats(self):
+        said = pr.loop_arguments(pr.parse("rules9 decide_rules CC_base 80 hours=4"))
+        self.assertEqual([said[said.index(k) + 1] for k in ("--opening-hours", "--hours", "--event-hours")], ["4", "4", "4"])
+        usual = pr.loop_arguments(pr.parse("rules9 decide_rules CC_base 80"))
+        self.assertEqual([usual[usual.index(k) + 1] for k in ("--opening-hours", "--hours", "--event-hours")], ["6", "12", "12"])
+
     def test_another_campaign_going_on_with_earlier_tables(self):
         for line in ("japan2 decide_hybrid CC_x 60 jap_1939_08 tables=a/b", "japan2 decide_hybrid CC_x 60 tables=a/b jap_1939_08"):
             r = pr.parse(line)
@@ -31,7 +37,7 @@ class LineTest(unittest.TestCase):
 
     def test_empty_lines_and_mistakes(self):
         self.assertEqual([pr.parse(x) for x in ("", "   ", "# later: rules10")], [None] * 3)
-        for bad in ("rules9 decide_rules CC_base", "rules9 decide_rules CC_base many", "a b c 5 one two"):
+        for bad in ("rules9 decide_rules CC_base", "rules9 decide_rules CC_base many", "a b c 5 one two", "a b c 5 hours=x", "a b c 5 speed=4"):
             self.assertRaises(ValueError, pr.parse, bad)
 
 

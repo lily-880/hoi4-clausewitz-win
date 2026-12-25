@@ -19,6 +19,10 @@ anybody at home.
                days away if need be. So are they to a guard that is attacked by more than it can hold.
              A march gets its whole way over our own ground (`way`): the route the game finds by itself takes
              no notice of enemies, and a division sent one province at a time waits for a beat in each.
+             Ground we took next to an enemy stack, with nobody of ours in the home province behind it, is a gate:
+             one division stays there (rules run 10, 1939-08-26: three stood in such a province, the battle plan
+             called all three away, an enemy division from next door walked through it into a city of ours and held
+             it for five days; the province was ours, so nothing had looked dangerous before the last step).
              Cities taken from the enemy are guarded like home ground, after it: in the war against China
              (1939-09-05) a detached army marched on from the port it lived on, a city of 10 victory points, and
              left nobody there; an enemy division walked in, his surrender went back from 72.6 to 67.2 %.
@@ -126,8 +130,10 @@ def survey(doc: dict, world=None) -> dict:
 
     worth.update({p: value(p) for p in held if p not in border})
     cities = [p for p in held if p not in border and worth.get(p, 0) >= CITY]
-    doc["_home"] = {"lost": lost, "border": border, "cities": cities, "ground": ground,
-                    "worth": {p: worth.get(p, 0) for p in border + cities}}
+    stand = {u.get("province_id") for u in w.get("own_units") or []}
+    gates = [p for p in held if p not in border and any(ours(n) and n not in stand and n not in ground for n in mg.land_neighbours(p))]
+    doc["_home"] = {"lost": lost, "border": border, "cities": cities, "gates": gates, "ground": ground,
+                    "worth": {p: worth.get(p, 0) for p in border + cities + gates}}
     return doc["_home"]
 
 
@@ -322,6 +328,8 @@ def orders(doc: dict, state: dict, busy: set, world=None, exclude=(), pview: dic
 
     # ---- guards: who stays, which provinces stand open, who goes there
     danger = {q: g.danger(q) for q in home["border"] + cities if q not in defended}
+    gates = {q for q in home.get("gates") or [] if q not in defended and q not in cities}
+    danger.update({q: d for q in gates for d in [g.danger(q)] if d[0]})  # two steps before it nothing is in danger yet
     stamp = g.now.isoformat() if g.now else None
     for uid, (q, needed) in list(at.items()):
         if int(uid) not in g.units or not g.mine(q):
@@ -340,7 +348,7 @@ def orders(doc: dict, state: dict, busy: set, world=None, exclude=(), pview: dic
         return q in arriving or any(row[0] == q for row in at.values()) or any(stays(u) for u in g.at.get(q, []))
 
     open_ = [q for q, d in danger.items() if any(d) and not stands(q)]
-    open_.sort(key=lambda q: (q in cities, danger[q][0] == 0, -home["worth"].get(q, 0), -danger[q][0], -danger[q][1], q))
+    open_.sort(key=lambda q: (2 if q in cities else 1 if q in gates else 0, danger[q][0] == 0, -home["worth"].get(q, 0), -danger[q][0], -danger[q][1], q))
     limit = max(GUARD_MIN, round(GUARD_SHARE * len(g.units))) - len(at)
     pairs = []
     for k, q in enumerate(open_[:max(0, limit)]):
@@ -364,7 +372,7 @@ def orders(doc: dict, state: dict, busy: set, world=None, exclude=(), pview: dic
             busy.add(uid)
     without = [q for q in open_ if q not in found]
     for uid, (q, _) in list(at.items()):
-        if not send(int(uid), q, f"规则：守备{'城市' if q in cities else '本土省份'} {q}（旁边有敌军）"):
+        if not send(int(uid), q, f"规则：守备{'城市' if q in cities else '本土门户' if q in gates else '本土省份'} {q}（旁边有敌军）"):
             at.pop(uid)  # cut off from there
 
     told = {r["unit_id"] for r in out}

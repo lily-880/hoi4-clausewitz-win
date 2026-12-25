@@ -101,5 +101,13 @@ class EncircleTest(unittest.TestCase):
         self.assertTrue(not b or b[0]["score"] < a["score"])
 
 
+class CostTest(unittest.TestCase):
+    def test_a_single_defender_is_beaten_much_faster_than_three(self):
+        one, three = (encircle.cost(1, {1: n}, {1}) - encircle.WALK for n in (1, 3))
+        self.assertGreater(three, 4 * one)
+        self.assertLess(encircle.cost(1, {1: 3}, {1}, org={1: 20.0}), encircle.WALK + three)  # worn stacks count less
+        self.assertLess(encircle.cost(1, {1: 3}, set()), encircle.cost(1, {1: 1}, {1}))  # nobody seen: only a guess
+
+
 if __name__ == "__main__":
     unittest.main()

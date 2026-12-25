@@ -96,7 +96,12 @@ EMPTY_WANT = 2                # divisions sent into a province without defenders
 EMPTY_VALUE = 0.8             # ... when it is worth this much; into any other one that has nothing better to do.
                               # The plan walks into those only along its arrow: on a wide, thinly held front (Japan in
                               # China, 1939-08) 21 of them stood open next to our divisions beat after beat, for days
-MIN_ORG = 45                  # battles fought with less organisation went half as fast
+MIN_ORG = 45                  # a division with less recovers rather than attack one that is as strong; but it hits as hard
+MIN_ORG_MASS = 30             # as a fresh one from here on: with 30 to 45 a division took 1.00 of what was expected, with
+                              # more 0.99 to 1.16, with less 0.74 (2174 stretches of battle, front lines read from the
+                              # game; "half as fast below 45", the rule until 2026-12-25, came from counting those who
+                              # waited in the reserve). So it adds its weight where we outweigh what he can parry: there
+                              # a division loses 0.2 to 0.7 points a day, in even fights 2
 MIN_ORG_WALK = 15             # enough to walk into a province nobody defends
 TIRED_ORG = 25                # enough to finish off a stack in a worse state: one that is beaten ...
 TIRED_DAYS = 3.0              # ... in so many days (rules run 6, 1939-08-26: the capital had one division left with 5
@@ -153,6 +158,10 @@ PACE_FADE = 0.99              # what they said fades with every beat: the season
 LAST_PUSH = 12.0              # this close to surrender nobody stays behind to guard ground we took
 ENDGAME_PCT = 40.0            # this close to surrender, the cities that complete it soonest ...
 FINISH = (2.0, 3.0)           # ... count this much more: the quick ones .. the one that takes longest
+FINISH_SURE = 1.5             # near the end so much more than what is missing is worked on: of the cities the rules counted
+SURE_FROM = 25.0              # on one in four held out 1.7 times as long as expected (four runs, 267 city beats). Rules run
+                              # 10, 1939-09-01..08: 4.1 points missing, just enough towns chosen, one after the other held
+                              # out, and the next ones, next to us for a week, had nobody on the way
 PUSH_MOST = 10.0              # ... and within LAST_PUSH more and more, up to this: the surrender frees the whole army
                               # (hybrid run 2, 1939-09-08..11: 1.6 points missing, three cities of 0.9 points with one
                               # worn division each next to us, and the divisions there attacked other provinces)
@@ -164,11 +173,11 @@ DAYS_THERE = 2.0              # to get divisions next to a city on ground of our
 
 
 def power(u: dict) -> float:
-    """What this division takes from the enemy compared with an average one (5411 battle days of our
-    records): armour half as much again, short of supply or tired less."""
+    """What this division takes from the enemy compared with an average one (measured against the front lines of two
+    runs): armour half as much again, short of supply or worn out less."""
     s = (u.get("supply") or {}).get("ratio")
     return (1.4 if staff.is_armor(u) else 1.0) * (0.7 if s is not None and s < 0.5 else 1.0) * \
-        (0.85 if (u.get("organization") or 0) < 55 else 1.0)
+        (0.75 if (u.get("organization") or 0) < MIN_ORG_MASS else 1.0)
 
 
 def value_of(pid: int, cities: list[tuple], pocket: set[int], seen: dict | None = None) -> float:
@@ -268,6 +277,11 @@ class _Battle:
         self.want = EMPTY_WANT            # divisions to send when nobody defends it
         self.plain = False                # nobody defends it and it is worth little: one division that is free
         self.trap = 0.0                   # what the cut (encircle.py) adds to its value
+
+    def outweighs(self, q: int) -> bool:
+        """With one more from q: more than his front line can parry?"""
+        at = {**self.at, q: self.at.get(q, 0) + 1}
+        return self.strength_of(at) > PARRIES * min(self.d, self.facing or self.d) and sum(at.values()) >= FORCE
 
     def strength_of(self, at: dict[int, int], facing: int | None = None) -> float:
         """What an attack by these takes (massed); `facing`: his divisions in front, else as many as there is room for."""
@@ -585,7 +599,9 @@ class _Field:
                 self.cities += [(p, each, 1, tag) for p in self.battles if held[p] == tag and p not in known]
             if 0 < need <= ENDGAME_PCT:
                 days = {pid: self.city_days(pid, hops) for pid, _, hops, t in self.cities if t == tag}
-                last = finishing_cities(need, [(pid, gain, days[pid]) for pid, gain, _, t in self.cities if t == tag])
+                rows = [(pid, gain, days[pid]) for pid, gain, _, t in self.cities if t == tag]
+                more = min(FINISH_SURE * need, sum(gain for _, gain, _ in rows)) if need <= SURE_FROM else need
+                last = finishing_cities(max(need, more), rows)
                 slowest = max([days[pid] for pid in last] + [1.0])
                 push = min(PUSH_MOST, max(1.0, LAST_PUSH / need))
                 weight.update({pid: push * (FINISH[0] + (FINISH[1] - FINISH[0]) * days[pid] / slowest) for pid in last})
@@ -631,6 +647,8 @@ class _Field:
                 rows.append({"cut": op["cut"], "pocket": op["pocket"]})
             touching = [self.battles[p] for p in op["cut"] if p in self.battles]
             for b in touching:
+                if self.need.get(self.held[b.pid], 100.0) <= LAST_PUSH:
+                    continue  # his whole army is gone in a few days (rules run 10: 8 divisions on a cut, 2 on the last town)
                 b.trap = TRAP_VALUE * op["trapped"] * encircle.SURE ** len(op["cut"]) / (1.0 + op["days"] / 5.0)
                 b.want = min(MAX_WANT, max(EMPTY_WANT, math.ceil(HOLD_MIN * len(op["cut"]) / len(touching))))
         state["cuts"] = rows[-4:]
@@ -775,8 +793,10 @@ class _Field:
         return self.battles[f].days() > WON and gain >= SWAP * self.loss(r, taken)
 
     def finishes(self, r: dict, b: _Battle) -> bool:
-        """Can a tired division next to b do this? Walk in where nobody is left, or beat what is about to break."""
-        return b.d <= 0 or (r["org"] >= TIRED_ORG and b.days(b.strength(r["q"])) <= TIRED_DAYS)
+        """Can a tired division next to b do this? Walk in where nobody is left, beat what is about to break, or add
+        its weight to an attack that outweighs him."""
+        return b.d <= 0 or (r["org"] >= TIRED_ORG and b.days(b.strength(r["q"])) <= TIRED_DAYS) or \
+            (r["org"] >= MIN_ORG_MASS and b.outweighs(r["q"]))
 
     def pick(self, q: int, target: int, taken: set, left: dict) -> dict | None:
         """The next division of q that may go to the target."""

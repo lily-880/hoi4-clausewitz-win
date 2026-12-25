@@ -149,7 +149,7 @@ class GuardTest(unittest.TestCase):
         self.assertNotIn(DOOR, safe["border"])
         self.assertEqual((safe["cities"], list(rep["guards"].values())), ([DOOR], [DOOR]))
         safe, rep = beat(1)
-        self.assertEqual((safe["cities"], rep["guards"]), ([], {}))
+        self.assertEqual((safe["cities"], safe["gates"]), ([], [DOOR]))  # no city, but home ground behind it stands empty
 
     def test_a_town_of_a_small_country_is_worth_a_guard(self):
         # Guangxi, Japan run 6, 1939-09-03: one victory point, 5.8 % of the surrender
@@ -310,6 +310,30 @@ class RetakeTest(unittest.TestCase):
         # on its way it is left alone
         again = self.run_home(units([(1, way[0], 70.0, way[1:]), (2, FAR)], lost=[DOOR]), World({}, [DOOR]), state)
         self.assertEqual((again[0], again[2]["relief"]), ([], {1: [DOOR, DOOR]}))
+
+    def test_ground_we_took_before_an_empty_home_province_keeps_a_division(self):
+        gate = next(x for x in sorted(LAND) if x not in OTHER and any(q in BORDER and q not in DEFENDED for q in mg.land_neighbours(x))
+                    and any(n in LAND for n in mg.land_neighbours(x)))
+        behind = next(q for q in mg.land_neighbours(gate) if q in BORDER and q not in DEFENDED)
+        foe = next(n for n in mg.land_neighbours(gate) if n in LAND and n not in BORDER)
+
+        def day(at, stacks):
+            doc = units(at)
+            ext = doc["_ext"]
+            pol = next(e["controller"] for e in ext["enemy_border"] if e["controller"]["tag"] == "POL")
+            ext["enemy_border"] = [e for e in ext["enemy_border"] if e["province_id"] not in (gate, foe)] + [{"province_id": foe, "controller": dict(pol)}]
+            ext["own_border"] = [{"province_id": gate, "enemy_neighbors": [foe]}]
+            w = World(stacks)
+            w.controller_tag = lambda p: "GER" if p == gate else World.controller_tag(w, p)
+            rows, _, rep, _ = GuardTest.run_home(self, doc, w)
+            return doc["_home"]["gates"], rep["guards"], [(r["type"], r["unit_id"]) for r in rows]
+        leaving = [(1, gate, 70.0, [behind]), (2, gate, 60.0, [behind])]
+        gates, guards, rows = day(leaving, {foe: 2})
+        self.assertEqual(gates, [gate])
+        self.assertEqual(list(guards.values()), [gate])          # both march on: one is kept
+        self.assertEqual(day(leaving, {})[1], {})                # nobody next to it
+        self.assertEqual(day([*leaving, (3, behind)], {foe: 2})[0], [gate] if any(
+            q not in (behind, gate) and q not in LAND and q not in OTHER for q in mg.land_neighbours(gate)) else [])
 
     def test_nobody_is_sent_where_no_way_leads(self):
         doc = units([(1, FAR)], lost=[DOOR])
