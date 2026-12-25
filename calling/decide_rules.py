@@ -29,6 +29,7 @@ import generalissimo_output as contract  # noqa: E402
 import grab  # noqa: E402
 import home  # noqa: E402
 import plan_orders as po  # noqa: E402
+import reserve  # noqa: E402
 
 LOG_DIR = HERE.parent / "research" / "claude_live" / "rules"
 # tables that describe one run; a new run (an earlier save loaded) starts them empty
@@ -110,7 +111,8 @@ def decide(input_doc: dict, hook=None, log_dir: Path = LOG_DIR, tag: str = "è§„å
     defensive = doctrine.defensive_units(input_doc, pview, res["state"])
     more, guard_plan, home_report = home.orders(input_doc, res["state"], busy, world, exclude=defensive, pview=pview,
                                                 planned=res["plan_orders"])
-    res["plan_orders"] = res["plan_orders"] + guard_plan
+    moves, reserve_report = reserve.orders(input_doc, pview, res["state"], busy, world)
+    res["plan_orders"] = res["plan_orders"] + guard_plan + moves
     raw = list(raw) + more
     raw += grab.grab_orders(input_doc, res["state"], busy, world)
     more, focus_report = focus.focus_orders(input_doc, res["state"], busy, world, exclude=defensive)
@@ -149,7 +151,7 @@ def decide(input_doc: dict, hook=None, log_dir: Path = LOG_DIR, tag: str = "è§„å
     rec = {"at": datetime.now().isoformat(timespec="seconds"), "game": meta.get("game_time"),
            "fronts": fronts_summary(pview), "commander": hook_rec,
            "reset_tables": reset, "plan_orders": res["plan_orders"], "notes": res["notes"],
-           "unit_orders": out["orders"], "dropped": dropped, "lost_home": lost, "home": home_report,
+           "unit_orders": out["orders"], "dropped": dropped, "lost_home": lost, "home": home_report, "reserve": reserve_report,
            "focus": focus_report, "front_seen": input_doc.get("_front_seen"), "front_org": input_doc.get("_front_org"),
            "enemy_divisions": enemy_divisions(input_doc, world),
            "state": {k: v for k, v in res["state"].items() if k != "events"},

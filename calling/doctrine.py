@@ -24,6 +24,7 @@ from pathlib import Path
 import commander_view as cv
 import map_geometry as mg
 import plan_orders as po
+import reserve
 import staff
 
 HERE = Path(__file__).resolve().parent
@@ -234,6 +235,8 @@ def opening(doc: dict, pview: dict, world, state: dict, notes: list) -> list[dic
     if not secs or not free:
         return []
     asg = staff.assign_to_sections(doc, free, secs)
+    for m in reserve.spread(doc, asg, world):
+        notes.append({"reserve": m})
     units = staff.own_divisions(doc)
     targets = attack_targets(doc)
     # armies per section

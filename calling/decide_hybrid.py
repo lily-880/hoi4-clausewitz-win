@@ -39,6 +39,7 @@ import doctrine  # noqa: E402
 import events as ev  # noqa: E402
 import generalissimo_output as contract  # noqa: E402
 import map_geometry as mg  # noqa: E402
+import reserve  # noqa: E402
 
 VERSION = "decide_hybrid"
 LOG_DIR = HERE.parent / "research" / "claude_live" / "hybrid"
@@ -228,9 +229,9 @@ def _active(rows: list[dict], now: datetime | None) -> list[dict]:
 def unit_orders(doc: dict, state: dict, world, now: datetime | None, pview: dict | None = None,
                 planned: list | None = None) -> tuple[list[dict], list[dict], dict]:
     """Per-division orders of this beat in decide_llm's row format: guard and retake home provinces
-    (home.py, the player's hard rule) first, then the assaults the commander chose, then empty enemy
-    cities next to us (grab.py), then concentrated attacks at the weak points (focus.py).
-    Returns (rows, plan orders of the guards, reports)."""
+    (home.py, the player's hard rule) first, then the assaults the commander chose, then reserves for the
+    fronts that are short of divisions (reserve.py), empty enemy cities next to us (grab.py) and concentrated
+    attacks at the weak points (focus.py). Returns (rows, plan orders of the guards and reserves, reports)."""
     import decide_llm as dl
     busy: set = set()
     rows: list[dict] = []
@@ -254,10 +255,11 @@ def unit_orders(doc: dict, state: dict, world, now: datetime | None, pview: dict
                                               "reason": "总司令选择"} for a in live], busy)
         rows += more
         report += rep
+    moves, reserve_report = reserve.orders(doc, pview or {}, state, busy, world)  # divisions to the fronts that are short
     rows += grab.grab_orders(doc, state, busy, world)  # empty enemy cities next to us
     more, focus_report = focus.focus_orders(doc, state, busy, world, exclude=defensive)
     more += home.sorties(doc, state, busy, world, rows + more)
-    return rows + more, plan, {"assault_report": report, "focus": focus_report, "home": home_report}
+    return rows + more, plan + moves, {"assault_report": report, "focus": focus_report, "home": home_report, "reserve": reserve_report}
 
 
 def to_contract(rows: list[dict], doc: dict) -> tuple[list[dict], list[dict]]:
