@@ -335,25 +335,11 @@ class RetakeTest(unittest.TestCase):
         self.assertEqual(day([*leaving, (3, behind)], {foe: 2})[0], [gate] if any(
             q not in (behind, gate) and q not in LAND and q not in OTHER for q in mg.land_neighbours(gate)) else [])
 
-    def test_the_weaker_side_takes_ground_back_only_where_it_is_many_against_few(self):
-        def attacks(n, state, stacks):
-            doc = units([(i, BACK) for i in range(1, n + 1)], lost=[DOOR])
-            return sum(r["type"] == "attack" for r in self.run_home(doc, World(stacks, [DOOR]), state)[0])
-        self.assertEqual(attacks(2, {}, {DOOR: 1}), 2)
-        self.assertEqual(attacks(2, {"weaker": ["POL"]}, {DOOR: 1}), 0)
-        self.assertEqual(attacks(4, {"weaker": ["POL"]}, {DOOR: 1}), 3)
-        self.assertEqual(attacks(2, {"weaker": ["POL"]}, {}), 1)   # nobody holds it: walk in
-        far = lambda: {"weaker": ["POL"], "far_weaker": ["POL"]}
-        self.assertEqual((attacks(4, far(), {DOOR: 1}), attacks(2, far(), {})), (0, 1))
-
-    def test_the_weaker_side_stops_going_for_a_lost_province_he_has_filled(self):
-        def day(state, stacks):
-            state["guards"] = {"relief": {"1": [DOOR, DOOR]}}
-            rows = self.run_home(units([(1, BACK, 70.0, [DOOR])], lost=[DOOR]), World(stacks, [DOOR]), state)[0]
-            return [r["type"] for r in rows if r.get("unit_id") == 1], "1" in state["guards"]["relief"]
-        self.assertEqual(day({"weaker": ["POL"]}, {DOOR: 1}), (["cancel"], False))
-        self.assertEqual(day({"weaker": ["POL"]}, {}), ([], True))    # it stands empty: go on
-        self.assertNotIn("cancel", day({}, {DOOR: 1})[0])
+    def test_the_weaker_side_only_holds_its_posts(self):
+        doc = units([(i, BACK) for i in range(1, 5)], lost=[DOOR])
+        rows, plan, rep, _ = self.run_home(doc, World({DOOR: 1}, [DOOR]), {"weaker": ["POL"]})
+        self.assertEqual(([r["type"] for r in rows if r["type"] == "attack"], plan), ([], []))
+        self.assertIn("hold", rep)
 
     def test_nobody_is_sent_where_no_way_leads(self):
         doc = units([(1, FAR)], lost=[DOOR])

@@ -343,6 +343,8 @@ def opening(doc: dict, pview: dict, world, state: dict, notes: list) -> list[dic
     # fronts, arrows, execution: the group's plan covers its armies on the main section; an army on other ground
     # or against another enemy has a plan of its own, and a group of such armies only has none
     for g in groups:
+        if g["enemy"] in state["weaker"]:
+            continue  # we hold our line: every division gets its own post (hold.py), a plan would take it away
         others = [a for a in g["armies"] if a["section"] != g["main_section"]]
         holders = [("@" + g["ref"], g["enemy"], g["leader_id"], "deep")] if len(others) < len(g["armies"]) else []
         if holders:
@@ -427,7 +429,7 @@ def routine(doc: dict, pview: dict, world, state: dict, paths: dict, notes: list
             continue
         has_front = any(x.get("front_provinces") for x in f["fronts"])
         if not has_front:
-            if f["role"] == "offensive" and f["enemy"] not in attack_targets(doc):
+            if f["enemy"] in state["weaker"] or f["role"] == "offensive" and f["enemy"] not in attack_targets(doc):
                 continue
             orders.append({"type": "front_line", "remember": False, "army_id": f["id"], "enemy": f["enemy"],
                            **({} if f["is_group"] else {"section": "near_units"}),
@@ -863,6 +865,8 @@ def _new_armies(doc, pview, table, world, state, notes) -> list[dict]:
         if p not in guard:
             near.setdefault(min(front, key=lambda s: staff.distance_to(s, p))["enemy"], []).append(i)
     enemy = max(near, key=lambda e: (len(near[e]), -targets.index(e)), default=None)
+    if enemy in (state.get("weaker") or []):
+        return []  # hold.py gives them their posts
     ids = near.get(enemy, [])[:staff.ARMY_MAX]
     if len(ids) < NEW_ARMY_MIN:
         return []
