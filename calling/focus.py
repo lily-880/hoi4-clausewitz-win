@@ -159,6 +159,7 @@ LONG_MARCH = 4                # a division the plan sends this many provinces aw
 POST_DAYS = 5.0               # a division called up waits next to the target for the others at most this long
 PACE_LIMITS = (0.3, 2.0)      # how far the measured pace may correct the estimate
 PACE_KNOWN = 60.0             # points of organisation PACE itself counts for next to those the battles of this campaign took
+TOOTHLESS = 0.15              # who is weaker and took less than this part of what PACE said attacks no defended ground any more
 PACE_FADE = 0.99              # what they said fades with every beat: the season, supply and equipment change
 LAST_PUSH = 12.0              # this close to surrender nobody stays behind to guard ground we took
 ENDGAME_PCT = 40.0            # this close to surrender, the cities that complete it soonest ...
@@ -457,6 +458,10 @@ class _Field:
         self.kept: set[int] = set()           # battles nobody is taken from (reinforced this beat)
         self.far_weaker = set(state.get("far_weaker") or [])
         self.weaker = set(state.get("weaker") or [])  # the enemies much stronger than we are (staff.outnumbered)
+        took, said = (sum(row[k] for row in (state.get("pace") or {}).values()) for k in (0, 1))
+        if said >= PACE_KNOWN and took < TOOTHLESS * said:
+            # what our own attacks show: the Chinese (0.53 of the Japanese) lost 152 points of organisation and took 3
+            self.far_weaker |= self.weaker
         self.wait: dict[int, list[dict]] = {}  # province -> those who would begin there at once, but wait for the others
         if not self.enemies:
             return

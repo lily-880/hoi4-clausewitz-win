@@ -176,7 +176,9 @@ class _Ground:
                if (p.get("controller") or {}).get("index") == me.get("index") and me.get("index") is not None}
         self.ours = own | set(home["border"]) | {p for p in self.at if p not in home["ground"]}
         self.foreign = {b["province_id"] for b in (doc.get("_ext") or {}).get("own_border") or [] if b.get("friendly_controller")}
-        self.me, self.control = me.get("tag"), getattr(world, "controller_tag", None)
+        self.me, self.control, self.owner = me.get("tag"), getattr(world, "controller_tag", None), getattr(world, "owner_tag", None)
+        self.allies: set[str] = set()         # countries whose ground marches may cross (hold.py)
+        self.open: dict[int, bool] = {}
         self.maps: dict[int, dict] = {}
 
     def mine(self, p: int) -> bool:
@@ -185,6 +187,13 @@ class _Ground:
         if p not in self.ours and self.control and self.me and self.control(p) == self.me:
             self.ours.add(p)
         return p in self.ours
+
+    def passable(self, p: int) -> bool:
+        if self.mine(p):
+            return True
+        if self.allies and p not in self.open:
+            self.open[p] = p not in self.home["ground"] and self.control is not None and self.control(p) in self.allies
+        return bool(self.allies) and self.open[p]
 
     def around(self, goals: list[int], hours: float) -> dict[int, tuple[float, int, int]]:
         """Our provinces from which one of the goals can be reached in so many hours by a fast division:
@@ -197,7 +206,7 @@ class _Ground:
                 continue
             for n in mg.land_neighbours(q):
                 e = d + (mg.dist(q, n) or 15.0)
-                if e <= hours * WALK[True] and (n not in best or e < best[n][0]) and self.mine(n):
+                if e <= hours * WALK[True] and (n not in best or e < best[n][0]) and self.passable(n):
                     best[n] = (e, best[q][1], q)
                     heapq.heappush(heap, (e, n))
         return best

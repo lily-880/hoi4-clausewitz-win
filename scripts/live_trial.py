@@ -341,14 +341,17 @@ def shows(kind: str, dest: int | None, after: dict) -> bool:
 
 def way_fault(s, start: int, way: list[int], attack: bool) -> str | None:
     """Why a division cannot walk this way, or None: every province must lie next to the one before, and all
-    but the last one of an attack must be our own ground (the game's own route takes no notice of enemies)."""
+    but the last one of an attack must be our own ground (the game's own route takes no notice of enemies); on the
+    way it may also be ground of a country we are not at war with: whether it lets us pass, the game decides."""
     import map_geometry as mg
     here = start
     for k, p in enumerate(way):
         if p not in mg.land_neighbours(here):
             return "WAY_BROKEN"
         if not (attack and k == len(way) - 1) and not s.own_area(p):
-            return "WAY_NOT_OUR_GROUND"
+            whose = s.controller_of(p) if k < len(way) - 1 else None
+            if whose is None or s.at_war_with(whose) is not False:
+                return "WAY_NOT_OUR_GROUND"
         here = p
     return None
 

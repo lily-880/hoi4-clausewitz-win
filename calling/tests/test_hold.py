@@ -12,17 +12,20 @@ sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).res
 import hold  # noqa: E402
 import home  # noqa: E402
 import map_geometry as mg  # noqa: E402
-from test_home import BACK, DOOR, FAR, FOE, LAND, OTHER, World, units  # noqa: E402
+from test_home import BACK, BORDER, DOOR, FAR, FOE, LAND, OTHER, World, units  # noqa: E402
 
 
 class HoldTest(unittest.TestCase):
-    def run_hold(self, at, stacks, battles=(), foes=(FOE,), busy=(), state=None, cities=None, reserve=()):
+    def run_hold(self, at, stacks, battles=(), foes=(FOE,), busy=(), state=None, cities=None, reserve=(), ally=(), seen=()):
         doc = units(at, foes=foes)
         doc["world"]["combats"] = list(battles)
         doc["_ext"]["own_surrender"] = {"total_units": 1000, "surrender_limit_pct": 80.0}
         doc["_ext"]["combat_reserves"] = {"7": {"attacker": [], "defender": list(reserve)}}
+        if seen:
+            doc["world"]["visible_units"] = [{"unit_id": u, "province_id": p, "relation_to_player": "enemy"} for u, p in seen]
         w = World(stacks)
         w.victory_points = lambda p: (cities or {}).get(p, 0)
+        w.controller_tag = lambda p: "ITA" if p in ally else World.controller_tag(w, p)
         home.survey(doc, w)
         rows, rep = hold.orders(doc, {} if state is None else state, set(busy), w)
         return {r["unit_id"]: (r["type"], r.get("target")) for r in rows}, rep
@@ -86,6 +89,56 @@ class HoldTest(unittest.TestCase):
         rows, rep = self.run_hold([(2, FAR)], {FOE: 1}, cities={DOOR: 10, BACK: 25})
         self.assertNotIn(DOOR, rep["empty"])
         self.assertNotEqual(rep["posts"].get(2), DOOR)                   # he would need a day more
+
+    def test_a_city_he_cannot_reach_soon_needs_no_garrison_yet(self):
+        at = [(1, DOOR), *((i, FAR) for i in range(2, 6))]
+        with mock.patch.object(hold, "CORE_AHEAD", 0):
+            _, rep = self.run_hold(at, {FOE: 1}, cities={FAR: 25})
+            self.assertEqual(rep["core"], {})
+            _, rep = self.run_hold(at, {FOE: 1}, cities={DOOR: 25})
+            self.assertEqual(list(rep["core"]), [DOOR])
+
+    def test_what_he_left_empty_is_taken_back(self):
+        def run(stacks, whose, way=None):
+            with mock.patch.object(World, "owner_tag", lambda s, p: whose if p == FOE else "POL" if p in LAND else OTHER.get(p, "GER")):
+                rows, rep = self.run_hold([(1, DOOR, 70.0, way) if way else (1, DOOR)], stacks)
+            return rows.get(1), rep["back"]
+        self.assertEqual(run({}, "GER"), (("attack", FOE), {FOE: 1}))
+        self.assertEqual(run({}, "POL"), (None, {}))                       # not our country
+        self.assertEqual(run({FOE: 1}, "GER"), (None, {}))                 # somebody stands there
+        self.assertEqual(run({}, "GER", [FOE]), (None, {FOE: 1}))          # already on his way: he goes on
+        self.assertEqual(run({FOE: 1}, "GER", [FOE]), (("cancel", None), {}))  # somebody came to meet him
+
+    def test_a_city_he_left_empty_is_worth_more_than_the_post_next_to_it(self):
+        mine = lambda n: n not in LAND and n not in OTHER and mg.is_land(n)  # noqa: E731
+        q, x, y = next((q, x, y) for q in sorted(BORDER) for x in mg.land_neighbours(q) if x in LAND
+                       and [n for n in mg.land_neighbours(x) if mine(n)] == [q] for y in mg.land_neighbours(q) if y in LAND and y != x)
+        far = next(n for m in mg.land_neighbours(q) if mine(m) for n in mg.land_neighbours(m) if mine(n) and n not in BORDER and n != q)
+        def run(at, points):
+            with mock.patch.object(World, "owner_tag", lambda s, p: "GER" if p == x else "POL" if p in LAND else OTHER.get(p, "GER")):
+                return self.run_hold(at, {y: 1}, foes=(x, y), cities={x: points})
+        self.assertEqual(run([(1, q)], 10)[0].get(1), ("attack", x))
+        self.assertIsNone(run([(1, q)], 0)[0].get(1))           # no city: the only one stays on his post
+        rows, rep = run([(1, q, 20.0), (2, far)], 10)           # he is too tired: another one is sent
+        self.assertEqual((rows.get(1), rep["posts"].get(2)), (None, q))
+
+    def test_a_lake_is_no_post(self):
+        self.assertEqual(self.run_hold([(1, BACK)], {FOE: 1})[1]["posts"].get(1), DOOR)
+        with mock.patch.object(hold.mg, "is_lake", lambda p: p == DOOR):
+            self.assertNotIn(DOOR, self.run_hold([(1, BACK)], {FOE: 1})[1]["posts"].values())
+
+    def test_marches_lead_over_the_ground_of_an_ally(self):
+        self.assertEqual(self.run_hold([(1, BACK), (2, FAR)], {FOE: 1}, ally=[BACK])[1]["posts"].get(1), DOOR)
+
+    def test_a_city_of_an_ally_is_not_ours_to_hold(self):
+        at = [(1, DOOR), (2, BACK), (3, FAR)]
+        self.assertEqual(list(self.run_hold(at, {FOE: 1}, cities={BACK: 30, FAR: 25})[1]["core"]), [BACK])
+        self.assertEqual(list(self.run_hold(at, {FOE: 1}, cities={BACK: 30, FAR: 25}, ally=[BACK])[1]["core"]), [FAR])
+
+    def test_an_empty_post_is_filled_from_afar_when_nobody_is_near(self):
+        with mock.patch.object(hold, "NEAR_H", 1.0):
+            _, rep = self.run_hold([(1, BACK), (2, FAR)], {FOE: 1})
+        self.assertEqual(rep["empty"], [])
 
     def test_a_city_gets_more_than_a_field(self):
         at = [(1, DOOR), *((i, BACK) for i in range(2, 14))]

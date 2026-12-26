@@ -53,8 +53,16 @@ class Expand(unittest.TestCase):
         class S:
             ground = {a, b, c}
 
+            war = True
+
             def own_area(self, p):
                 return p in self.ground
+
+            def controller_of(self, p):
+                return 7
+
+            def at_war_with(self, index):
+                return self.war
         s = S()
         self.assertIsNone(lt.way_fault(s, a, [b, c], attack=False))
         self.assertEqual(lt.way_fault(s, a, [c], attack=False), "WAY_BROKEN")
@@ -63,6 +71,10 @@ class Expand(unittest.TestCase):
         self.assertIsNone(lt.way_fault(s, a, [b, c], attack=True))  # the last one is the enemy's
         s.ground = {a, c}
         self.assertEqual(lt.way_fault(s, a, [b, c], attack=True), "WAY_NOT_OUR_GROUND")
+        s.war = False  # b belongs to an ally: a march may cross it, but not end there
+        self.assertIsNone(lt.way_fault(s, a, [b, c], attack=False))
+        s.ground = {a}
+        self.assertEqual(lt.way_fault(s, a, [b, c], attack=False), "WAY_NOT_OUR_GROUND")
 
     def test_attack_maps_to_attack_executor(self):
         self.assertEqual(lt._expand(order("attack", target_province_ids=[9])),

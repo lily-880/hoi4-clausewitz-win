@@ -214,6 +214,15 @@ class FocusTest(unittest.TestCase):
         self.assertEqual(attacks(False), 0)
         self.assertGreaterEqual(attacks(True), 3)
 
+    def test_the_weaker_side_stops_attacks_that_take_nothing(self):
+        q = next(q for q in ring(TARGET) if dry(q, TARGET))
+        def attacks(state):
+            return sum(r["type"] == "attack" and r["target"] == TARGET for r in self.run_focus(stand(fresh(), {q: 5}), self.only(TARGET), state=state)[0])
+        nothing = {mg.terrain(TARGET): [3.0, 270.0]}
+        self.assertGreaterEqual(attacks({"weaker": ["POL"]}), 3)
+        self.assertEqual(attacks({"weaker": ["POL"], "pace": nothing}), 0)
+        self.assertGreaterEqual(attacks({"weaker": ["POL"], "pace": {mg.terrain(TARGET): [3.0, 20.0]}}), 3)  # too early to say
+
     def test_the_weaker_side_waits_until_all_are_there(self):
         q = next(q for q in ring(TARGET) if dry(q, TARGET))
         held = set(BORDER)
