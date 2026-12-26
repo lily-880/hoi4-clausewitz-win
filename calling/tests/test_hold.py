@@ -122,6 +122,37 @@ class HoldTest(unittest.TestCase):
         rows, rep = run([(1, q, 20.0), (2, far)], 10)           # he is too tired: another one is sent
         self.assertEqual((rows.get(1), rep["posts"].get(2)), (None, q))
 
+    def test_a_march_that_became_an_attack_is_called_off(self):
+        fight = {"combat_id": 5, "province_id": FOE, "attacker_unit_ids": [1], "defender_unit_ids": [900001]}
+        def run(way, state):
+            return self.run_hold([(1, DOOR, 60.0, way), (2, DOOR, 60.0)], {FOE: 1}, [fight], state=state)[0].get(1)
+        stop = ("cancel", None)
+        self.assertEqual(run([FOE, 3473], {}), stop)                      # the way to a post led through a province that fell
+        self.assertEqual(run([FOE], {"hold": {"1": [FOE, FOE]}}), stop)    # the post itself fell
+        self.assertEqual(run([FOE], {"hold_back": {"1": FOE}}), stop)      # somebody came into the empty province
+        self.assertIsNone(run([FOE], {}))                                  # an attack ordered by others (focus.py)
+
+    def test_who_has_nothing_to_do_leaves_a_pocket_before_it_closes(self):
+        class G:  # 1 - 2 - 3 - 4 in a row: he stands next to 2
+            at, attackers = {1: [7, 8]}, {}
+            passable = mine = staticmethod(lambda p: p in (1, 2, 3, 4))
+        rows = {1: [2], 2: [1, 3], 3: [2, 4], 4: [3]}
+        with mock.patch.object(hold.mg, "land_neighbours", lambda p: rows.get(p, [])):
+            self.assertEqual(hold._heart(G, {2: (1, 0)}, {4: 5.0}), {3, 4})
+            self.assertEqual(hold._heart(G, {2: (0, 1)}, {4: 5.0}), {1, 2, 3, 4})   # he is not next to it yet
+        with mock.patch.object(hold, "_heart", lambda g, danger, points: {FAR}):
+            self.assertEqual(self.run_hold([(1, DOOR), (2, DOOR), (3, DOOR)], {FOE: 2})[0].get(3), ("move", FAR))
+        with mock.patch.object(hold, "_heart", lambda g, danger, points: {BACK, FAR}):  # one step away from it: no hurry
+            self.assertIsNone(self.run_hold([(1, DOOR), (2, DOOR), (3, DOOR)], {FOE: 2})[0].get(3))
+
+    def test_the_reserve_leaves_a_closing_ring_even_to_a_crowded_province(self):
+        fight = {"combat_id": 7, "province_id": DOOR, "attacker_unit_ids": [900001, 900002], "defender_unit_ids": [1, 2]}
+        def run(ring):
+            with mock.patch.object(hold, "CAMP", 0), mock.patch.object(hold, "RING", ring):
+                return self.run_hold([(1, DOOR, 60.0), (2, DOOR, 10.0)], {FOE: 2}, [fight], reserve=[2])[0].get(2)
+        self.assertIsNone(run(0))
+        self.assertEqual(run(9)[0], "move")
+
     def test_a_lake_is_no_post(self):
         self.assertEqual(self.run_hold([(1, BACK)], {FOE: 1})[1]["posts"].get(1), DOOR)
         with mock.patch.object(hold.mg, "is_lake", lambda p: p == DOOR):

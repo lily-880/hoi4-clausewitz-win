@@ -30,7 +30,14 @@ So, while all of ours are clearly weaker than all of them (state["weaker"], staf
      provinces in six weeks and took 21 back; ours lost 54 and took one). The way there takes some days: who is on it
      goes on while nobody comes to meet him (called off at every second beat, 129 such orders took no province at all).
      A city he left empty is worth more than the post next to it (fourth game as China: one of 10 points stood empty for
-     25 days next to a single division of ours, the game's own China took it), and if nobody is there, one is sent.
+     two weeks next to a single division of ours, the game's own China took it), and if nobody is there, one is sent.
+  7. a march that runs into him is no attack: where the province ahead fell, or somebody came into the empty one, the
+     game turns the march into an attack. It is called off (eighth game as China: five divisions on their way to other
+     posts attacked one of his for three weeks, lost 181 points of organisation and took 12; one in six of all lost).
+  8. nobody rests where he may be cut off tomorrow. The heart of our ground is what stays together even if he takes every
+     province he stands next to. Beyond it a post has one division, and who has none there leaves while there is a way
+     (seventh game as Poland: twelve beaten divisions fell back into the same province, eight of them had nothing to do
+     for three days while its neighbours fell one by one; eleven were destroyed on one day, a sixth of the army).
 Marches lead over the ground of our allies as well (China: 11 rested divisions stood on it and were never used).
 Who stands on a post stays, and who was sent to one gets there (the third city was lost without a single division: the
 one on its way was called off for another at every beat). Whoever has no post is free for the other modules.
@@ -58,8 +65,10 @@ NEAR_H = 72.0       # hours' march a division comes from to an empty post ...
 FAR_H = 480.0       # ... and to strengthen one, or to one that nobody nearer can fill: only who has nothing else to do, so
                     # no way is too long (China: 64 provinces on the line, the free divisions 150 to 200 hours behind it)
 REST_ORG, TIRED_H = 25, 24.0  # a division with less organisation goes to an empty post as if it were so much farther away
+LEAVE_H = 120.0     # hours' march to the heart of our ground, for one who has nothing to do and may be cut off
 REST_H = 36.0       # hours' march to a quiet province, for a tired division in the reserve of a battle ...
 CAMP = 3            # ... where at most so many rest
+RING = 2            # neighbours left to a province under attack at which its reserve leaves, however crowded they are
 FALLING = 25        # organisation a defender has left in a battle that will soon be lost ...
 FALLING_ODDS = 2.0  # ... or so many attackers for each defender
 
@@ -107,11 +116,16 @@ def orders(doc: dict, state: dict, busy: set, world=None) -> tuple[list[dict], d
     want = {q: 1.0 for q in [*second, *towns]}
     want.update({q: min(STACK, max(1.0, SHARE * load[q] * (1 + points.get(q, 0) / CITY_POINTS))) for q in danger})
     want.update({q: 1.0 for q in falling if not points.get(q)})  # who comes now waits in the reserve until it is lost
+    heart = _heart(g, danger, points)
+    apart = lambda p: bool(heart) and p not in heart and not any(n in heart for n in mg.land_neighbours(p))  # noqa: E731
+    want.update({q: min(v, 1.0) for q, v in want.items() if points.get(q, 0) < TOWN and apart(q)})
     want.update({q: max(want.get(q, 0.0), STACK if not k and points[q] >= CITY_POINTS else GARRISON) for k, q in enumerate(keep)})
 
     # who has a post: those in the front line of a battle, those on their way to a post (or to rest), and the freshest of
     # those who stand on one, as many as it needs; the tired in the reserve of a battle are not among them
     sent = state.setdefault("hold", {})
+    ran = {u for u, x in g.attacking.items() if u not in busy and (
+        len(route(u)) > 1 or str(u) in sent or (state.get("hold_back") or {}).get(str(u)) == x)}
     post: dict[int, int] = {u: q for u, q in g.defending.items() if u not in wait}
     for k, (q, n) in list(sent.items()):
         u = int(k)
@@ -202,6 +216,10 @@ def orders(doc: dict, state: dict, busy: set, world=None) -> tuple[list[dict], d
     for x in sorted(bare, key=lambda x: (-bare[x], x)):
         if x not in back:
             step_in(x)
+    for u in sorted(ran):
+        busy.add(u)
+        out.append({"type": "cancel", "unit_id": u, "reason": f"规则：守线，{g.attacking[u]} 已经有敌军，行军变成了进攻，停下"})
+    state["hold_back"] = {str(u): x for x, u in back.items()}
     for x, u in back.items():
         busy.add(u)
         if route(u) != [x]:
@@ -216,7 +234,7 @@ def orders(doc: dict, state: dict, busy: set, world=None) -> tuple[list[dict], d
             out.append({"type": "move", "unit_id": u, "target": way[-1], "way": way, "reason": f"规则：守线，{why}"})
 
     for u, q in post.items():
-        if u in busy:
+        if u in busy or u in g.attacking:  # an attack somebody ordered is his (focus.py)
             continue
         x, way = g.units[u], route(u)
         busy.add(u)
@@ -227,17 +245,29 @@ def orders(doc: dict, state: dict, busy: set, world=None) -> tuple[list[dict], d
         elif way:
             out.append({"type": "cancel", "unit_id": u, "reason": f"规则：守线，留在 {q}"})
     camp: dict[int, int] = {}
+
+    def leave(x: int) -> int | None:
+        """The nearest province in the heart of our ground that one in x can still walk to."""
+        rows = sorted((d, p) for p, (d, _, _) in g.around([x], LEAVE_H).items() if p in heart and _own(g, world, p)
+                      and len(g.at.get(p, [])) + camp.get(p, 0) < CAMP)
+        return next((p for _, p in rows if (g.way(x, p) or [x])[0] not in {x, *g.attackers}), None)
+
     for u in sorted(free(), key=org):
         x = g.units[u]["province_id"]
         if u in wait:
+            room = CAMP if sum(g.mine(n) and n not in g.attackers for n in mg.land_neighbours(x)) > RING else len(g.units)
             # the nearest quiet province; surrounded, one that he does not attack yet
-            rows = sorted((p in danger, p in behind, d, p) for p, (d, _, _) in g.around([x], REST_H).items()
-                          if p != x and p not in g.attackers and _own(g, world, p) and len(g.at.get(p, [])) + camp.get(p, 0) < CAMP)
+            rows = sorted((apart(p), p in danger, p in behind, d, p) for p, (d, _, _) in g.around([x], REST_H).items()
+                          if p != x and p not in g.attackers and _own(g, world, p) and len(g.at.get(p, [])) + camp.get(p, 0) < room)
             p = next((p for *_, p in rows if (g.way(x, p) or [x])[0] not in {x, *g.attackers}), None)
             if p is not None:
                 camp[p] = camp.get(p, 0) + 1
                 march(u, p, f"在 {x} 的预备队里干等，撤到 {p} 休整")
             busy.add(u)
+        elif apart(x) and (out_of := leave(x)) is not None:
+            camp[out_of] = camp.get(out_of, 0) + 1
+            busy.add(u)
+            march(u, out_of, f"{x} 快被包围了，撤到 {out_of} 休整")
         elif route(u):  # on its way to where nobody is needed any more
             busy.add(u)
             out.append({"type": "cancel", "unit_id": u, "reason": "规则：守线，原来要去的地方不缺人，停下休整"})
@@ -269,6 +299,26 @@ def _around(g, start, steps: int) -> set[int]:
         edge = {n for q in edge for n in mg.land_neighbours(q) if n not in out and g.mine(n)}
         out = out | edge
     return out
+
+
+def _heart(g, danger: dict, points: dict[int, float]) -> set[int]:
+    """The part of the ground we can walk on that is worth most (a province 1, a victory point 10) among those that stay in
+    one piece if he takes every province a division of his stands next to."""
+    shut = {q for q, d in danger.items() if d[0]} | set(g.attackers)
+    left = {p for p in {*g.at, *points, *(n for q in shut for n in mg.land_neighbours(q))} if p not in shut and g.passable(p)}
+    best, most = set(), 0.0
+    while left:
+        part, todo = set(), [left.pop()]
+        while todo:
+            p = todo.pop()
+            if p not in part:
+                part.add(p)
+                todo += [n for n in mg.land_neighbours(p) if n not in part and n not in shut and g.passable(n)]
+        left -= part
+        value = sum(1 + 10 * points.get(p, 0) for p in part if g.mine(p))
+        if value > most:
+            best, most = part, value
+    return best
 
 
 def _own(g, world, p: int) -> bool:
