@@ -7,12 +7,20 @@ days away, and the plan's own line. The game's own Poland hardly moved a divisio
 
 So, while all of ours are clearly weaker than all of them (state["weaker"], staff.outnumbered), nobody draws fronts
 (doctrine.py) and this module gives each division its post:
-  1. every province of ours he could walk into has one division, and one stands behind a province about to fall;
+  1. every province of ours he could walk into has one division, and one stands behind a province about to fall; a town
+     near the line has one before he stands next to it (tanks cross three provinces between two beats: a city of 10
+     points was entered empty in the third, the fourth and the sixth game);
   2. the core has a garrison before he comes: our most valuable cities, together so much that we cannot surrender
      while we hold them (a province counts 1, a victory point 10; third game: 64 provinces left, the most of all three,
      and yet beaten after 49 days, the game's own Poland after 55: Warsaw and the second city had nobody in them until
      beaten divisions fell back on them);
-  3. the rest goes where he is strongest for what it is worth, a tired division counting for less than one.
+  3. the rest goes where he is strongest for what it is worth, a tired division counting for less than one;
+  4. nobody sits in the reserve of a battle for nothing. There a division neither fights nor rests: in the fifth game
+     organisation 12 was still 12 two weeks later, a quarter of all division-days went by like that, and Warsaw had 25
+     divisions while the towns around it stood empty. Out of the battle a tired division regains 6 a day. So the tired
+     leave the reserve for a quiet province, and the fresh ones beyond what the place needs go where one is missing.
+     (Out of a battle the game takes no order for more than one province: 18 of 18 refused, 6 of 6 single steps taken.
+     So such a march goes to the next province first and on from there.)
 Who stands on a post stays, and who was sent to one gets there (the third city was lost without a single division: the
 one on its way was called off for another at every beat). Whoever has no post is free for the other modules.
 """
@@ -25,6 +33,7 @@ STACK = 5           # divisions a province gets at most: more do not fit into th
 SHARE = 0.5         # fresh divisions a province should have for each of his it has to expect ...
 CITY_POINTS = 20.0  # ... twice as many in a city with so many victory points
 GARRISON = 3.0      # fresh divisions in a city of the core before he stands next to it; in the first of them STACK
+TOWN, AHEAD = 5.0, 3  # victory points of a town that has a division before he comes, and how many provinces ahead
 CORE = 1.25         # what the core is worth, in terms of what we must not lose
 CORE_PART = 0.25    # of our divisions at most stand in the core while he is away from it
 FRESH = 50.0        # organisation of a division that counts in full
@@ -35,13 +44,15 @@ CLOSE_H = 48.0      # hours' march from which those on posts worth nothing come 
 NEAR_H = 72.0       # hours' march a division comes from to an empty post ...
 FAR_H = 144.0       # ... and to strengthen one (from behind the line only)
 REST_ORG, TIRED_H = 25, 24.0  # a division with less organisation goes to an empty post as if it were so much farther away
+REST_H = 36.0       # hours' march to a quiet province, for a tired division in the reserve of a battle ...
+CAMP = 3            # ... where at most so many rest
 FALLING = 25        # organisation a defender has left in a battle that will soon be lost ...
 FALLING_ODDS = 2.0  # ... or so many attackers for each defender
 
 
 def orders(doc: dict, state: dict, busy: set, world=None) -> tuple[list[dict], dict]:
     """(orders in decide_llm's format, a report). `busy` gets every division with a post. state["hold"]: division ->
-    the post it is on its way to."""
+    [where it is on its way to, the province its last order took it to]."""
     hd = doc.get("_home") or home.survey(doc, world)
     g = home._Ground(doc, world, hd)
     ours = [b["province_id"] for b in (doc.get("_ext") or {}).get("own_border") or [] if not b.get("friendly_controller")]
@@ -61,33 +72,48 @@ def orders(doc: dict, state: dict, busy: set, world=None) -> tuple[list[dict], d
             for p in mg.land_neighbours(q):
                 if g.mine(p) and p not in danger:
                     behind[p] = max(behind.get(p, 0.0), load[q])
-    worth = {q: points.get(q, 0) for q in {*danger, *behind, *keep}}
+    near = set(danger)
+    for _ in range(AHEAD):
+        near |= {n for q in near for n in mg.land_neighbours(q) if g.mine(n)}
+    towns = [q for q, v in points.items() if v >= TOWN and q in near and q not in danger and q not in keep]
+    worth = {q: points.get(q, 0) for q in {*danger, *behind, *keep, *towns}}
     for q in keep:  # who holds the provinces around a city keeps him from attacking it from all sides
         for n in mg.land_neighbours(q):
             if n in worth:
                 worth[n] = max(worth[n], points[q] / 3)
     first = sorted(danger, key=lambda q: (danger[q][0] == 0, -worth[q], -load[q], q))
-    second = sorted(behind, key=lambda q: (-worth[q], -behind[q], q))
-    want = {q: 1.0 for q in second}
+    second = sorted(set(behind) - set(towns), key=lambda q: (-worth[q], -behind[q], q))
+    touch = [q for q in first if danger[q][0]]
+    line = [*touch, *sorted(towns, key=lambda q: (-worth[q], q)), *first[len(touch):], *second]
+    urgent = {q: k for k, q in enumerate(line)}
+    want = {q: 1.0 for q in [*second, *towns]}
     want.update({q: min(STACK, max(1.0, SHARE * load[q] * (1 + points.get(q, 0) / CITY_POINTS))) for q in danger})
     want.update({q: 1.0 for q in falling if not points.get(q)})  # who comes now waits in the reserve until it is lost
     want.update({q: max(want.get(q, 0.0), GARRISON if k else STACK) for k, q in enumerate(keep)})
 
-    # who has a post: those in a battle, those on their way to one, those who stand on one
+    # who has a post: those in the front line of a battle, those on their way to a post (or to rest), and the freshest of
+    # those who stand on one, as many as it needs; the tired in the reserve of a battle are not among them
+    reserves = ((doc.get("_ext") or {}).get("combat_reserves") or {}).values()
+    wait = {u for r in reserves for u in r.get("defender") or [] if u in g.defending}
     sent = state.setdefault("hold", {})
-    post: dict[int, int] = dict(g.defending)
-    for k, q in list(sent.items()):
+    post: dict[int, int] = {u: q for u, q in g.defending.items() if u not in wait}
+    for k, (q, n) in list(sent.items()):
         u = int(k)
-        if u in g.units and u not in post and u not in busy and route(u)[-1:] == [q] and all(g.mine(p) for p in route(u)):
+        way = route(u) if u in g.units else []
+        if (u in g.units and u not in post and u not in busy
+                and (way[-1:] == [n] and all(g.mine(p) for p in way)
+                     or not way and n != q and g.units[u]["province_id"] == n and g.way(n, q))):
             post[u] = q
         else:
             sent.pop(k)
-    for q in want:
-        for u in g.at.get(q, []):
-            if u not in post and u not in busy:
-                post[u] = q
     count = lambda q: sum(1 for p in post.values() if p == q)  # noqa: E731
+    fresh = lambda q: sum(1 for u, p in post.items() if p == q and org(u) >= REST_ORG)  # noqa: E731
     power = lambda q: sum(min(1.0, org(u) / FRESH) for u, p in post.items() if p == q)  # noqa: E731
+    for q in want:
+        use = min(2.0 * STACK, SHARE * load.get(q, 0.0) * (1 + points.get(q, 0) / CITY_POINTS)) if q in keep else 0.0
+        for u in sorted(g.at.get(q, []), key=lambda u: (-org(u), u)):
+            if u not in post and u not in busy and power(q) < max(want[q], use) and not (u in wait and org(u) < REST_ORG):
+                post[u] = q
     free = lambda: [u for u in g.units if u not in post and u not in busy and u not in g.attacking]  # noqa: E731
     idle = lambda: [u for u in free() if not route(u)]  # noqa: E731  (one on the march has to be stopped first)
     stands = lambda u: u not in g.defending and str(u) not in sent and not route(u) and g.units[u]["province_id"] == post.get(u)  # noqa: E731
@@ -95,25 +121,26 @@ def orders(doc: dict, state: dict, busy: set, world=None) -> tuple[list[dict], d
     def call(q: int, hours: float, pool: list[int], more=()) -> bool:
         """The nearest of `pool`, or of `more` (they stand on other posts) if that one is SWAP_H nearer."""
         rows = []
-        for p, (d, _, _) in g.around([q], hours).items():
+        for p, (d, _, n) in g.around([q], hours).items():
             for u in g.at.get(p, []):
                 h = d / home.march_speed(g.units[u])
-                if h <= hours and (u in pool or u in more):
+                if h <= hours and (u in pool or u in more) and not (u in wait and n != q and n in g.attackers):
                     rows.append((h + TIRED_H * (org(u) < REST_ORG) + SWAP_H * (u not in pool), u))
         if rows:
             post[min(rows)[1]] = q
         return bool(rows)
 
-    for q in [*first, *second]:
+    for k, q in enumerate(line):
         if not count(q):
             # one of several who stand together elsewhere, or he from the post next door that is worth less: that one is
             # filled in its turn. The garrisons of the core stay (fourth game: Warsaw's went to the front one by one)
-            more = [u for u, p in post.items() if stands(u) and p not in keep and (count(p) > 1 or worth[p] < worth[q])]
-            call(q, NEAR_H, idle(), more if danger.get(q, (0,))[0] else ())
+            more = [u for u, p in post.items() if stands(u) and p not in keep
+                    and (count(p) > 1 or worth[p] < worth[q] and urgent.get(p, -1) > k)]
+            call(q, NEAR_H, idle(), more if k < len(touch) + len(towns) else ())
     closed: set[int] = set()
     while True:
         rows = [((1 + worth[q] / 5) * (want[q] - power(q)), q) for q in want
-                if q not in closed and count(q) < STACK and want[q] - power(q) > LACK]
+                if q not in closed and fresh(q) < STACK and want[q] - power(q) > LACK]
         if not rows:
             break
         q = max(rows)[1]
@@ -123,27 +150,45 @@ def orders(doc: dict, state: dict, busy: set, world=None) -> tuple[list[dict], d
             closed.add(q)
 
     out = []
+
+    def march(u: int, q: int, why: str) -> None:
+        way = g.way(g.units[u]["province_id"], q)
+        if u in g.defending:
+            way = way[:1]
+        if way:
+            sent[str(u)] = [q, way[-1]]
+            out.append({"type": "move", "unit_id": u, "target": way[-1], "way": way, "reason": f"规则：守线，{why}"})
+
     for u, q in post.items():
         if u in busy:
             continue
         x, way = g.units[u], route(u)
         busy.add(u)
-        if u in g.defending or way[-1:] == [q]:
+        if g.defending.get(u) == q or way and way[-1] in (q, sent.get(str(u), [q, q])[1]):
             continue
-        if x["province_id"] == q:
-            if way:
-                out.append({"type": "cancel", "unit_id": u, "reason": f"规则：守线，留在 {q}"})
-        elif g.way(x["province_id"], q):
-            sent[str(u)] = q
-            out.append({"type": "move", "unit_id": u, "target": q, "way": g.way(x["province_id"], q),
-                        "reason": f"规则：守线，去{'守大城市' if q in keep else '补'} {q}"})
-    for u in free():
-        if route(u):  # on its way to where nobody is needed any more
+        if x["province_id"] != q:
+            march(u, q, f"去{'守大城市' if q in keep else '补' if q in want else '休整'} {q}")
+        elif way:
+            out.append({"type": "cancel", "unit_id": u, "reason": f"规则：守线，留在 {q}"})
+    camp: dict[int, int] = {}
+    for u in sorted(free(), key=org):
+        x = g.units[u]["province_id"]
+        if u in wait:
+            # the nearest quiet province; surrounded, one that he does not attack yet
+            rows = sorted((p in danger, p in behind, d, p) for p, (d, _, _) in g.around([x], REST_H).items()
+                          if p != x and p not in g.attackers and len(g.at.get(p, [])) + camp.get(p, 0) < CAMP)
+            p = next((p for *_, p in rows if (g.way(x, p) or [x])[0] not in {x, *g.attackers}), None)
+            if p is not None:
+                camp[p] = camp.get(p, 0) + 1
+                march(u, p, f"在 {x} 的预备队里干等，撤到 {p} 休整")
+            busy.add(u)
+        elif route(u):  # on its way to where nobody is needed any more
             busy.add(u)
             out.append({"type": "cancel", "unit_id": u, "reason": "规则：守线，原来要去的地方不缺人，停下休整"})
     empty = [q for q in first if danger[q][0] and not count(q)]
     return out, {"line": len(danger), "empty": empty, "second": second, "core": {q: count(q) for q in keep},
-                 "posts": dict(post), "free": len(free())}
+                 "towns": {q: count(q) for q in towns},
+                 "posts": dict(post), "free": len(free()), "waited": len(wait), "rest": sum(camp.values())}
 
 
 def core(doc: dict, points: dict[int, float]) -> list[int]:

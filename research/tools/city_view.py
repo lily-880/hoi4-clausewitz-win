@@ -16,11 +16,11 @@ for n, f in enumerate(caps):
     me = c["observation"]["meta"]["player_country"]["index"]; own = w["own_units"]; gone = {e["province_id"] for e in x["enemy_border"]}
     ctl = {p["province_id"]: (p.get("controller") or {}).get("index") for p in w["provinces"]}
     for q in city:
-        out = q in gone or ctl.get(q, me) != me
-        if out and q not in lost:
-            lost[q] = f"{g['month']}-{g['day']}"
-        elif not out and q in lost:
-            lost.pop(q)
+        # a province far from all of our divisions has no row: then nothing is known, and what was lost stays lost
+        if q in gone or ctl.get(q, me) != me:
+            lost.setdefault(q, f"{g['month']}-{g['day']}")
+        elif q in ctl:
+            lost.pop(q, None)
     if n % every == 0:
         hit = {q["province_id"]: len(q.get("attacker_unit_ids") or []) for q in w["combats"]}
         print(g["month"], g["day"], "师", len(own), "平均组织度", round(sum(u["organization"] for u in own) / max(1, len(own))), "省", x.get("own_controlled_provinces"),

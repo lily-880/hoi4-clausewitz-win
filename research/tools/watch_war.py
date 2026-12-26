@@ -4,7 +4,8 @@
 
 The save must name a third country as its player, or that side stands idle (scripts/make_start_save.py makes one).
 One line per step: every division of both (id, province, organisation, hit points), who controls the ground that
-changed hands, and all battles between them: front line and reserve of both sides, organisation lost so far.
+changed hands, what each still holds of the points it surrenders by (held, total, provinces), and all battles
+between them: front line and reserve of both sides, organisation lost so far.
 """
 import json
 import struct
@@ -17,12 +18,13 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "calling"), str(ROOT / "scripts"), str(ROOT / "research/tools")]
 sys.stdout.reconfigure(encoding="utf-8")
 import live_trial as lt  # noqa: E402
+import map_geometry as mg  # noqa: E402
 import play_runs  # noqa: E402
 from world_live import LiveWorld  # noqa: E402
 
 save, out, tags, step, steps = sys.argv[1], Path(sys.argv[2]), sys.argv[3].split(","), int(sys.argv[4]), int(sys.argv[5])
 LAND = json.loads((ROOT / "research/rules_fixtures/start_0814_land.json").read_text(encoding="utf-8"))
-WATCH = sorted({p for v in LAND.values() if isinstance(v, list) for p in v})
+WATCH = sorted({p for v in LAND.values() if isinstance(v, list) for p in v}) if set(tags) & set(LAND) else []
 
 
 def ids(s, at):
@@ -32,13 +34,18 @@ def ids(s, at):
 
 def snapshot(before: dict) -> dict:
     s = lt.Session(check_sha=False); w = LiveWorld(s); c = s.clock()
-    row = {"at": time.strftime("%H:%M:%S"), "clock": c.get("ui_date") or c, "units": {}, "ctl": {}, "b": []}
+    row = {"at": time.strftime("%H:%M:%S"), "clock": c.get("ui_date") or c, "hour": c.get("ui_hour"), "units": {}, "ctl": {}, "points": {}, "b": []}
+    where = {s.tag(i): co for i, co in enumerate(s.countries()) if co}
     for t in tags:
+        held, _, total, _ = struct.unpack("<4i", s.p.read(where[t] + 0x1338, 16))
+        row["points"][t] = [held, total, s.i32(where[t] + 0x434)]
         rows = row["units"][t] = []
         for a in w._division_ptrs(t):
             hp, org = struct.unpack("<qq", s.p.read(a + 0x420, 16))
             rows.append([s.i32(a + 0x1c), struct.unpack("<I", s.p.read(a + 0x28, 4))[0], round(org / 1e5, 1), round(hp / 1e5)])
     mine = {r[0] for v in row["units"].values() for r in v}
+    if not WATCH:  # the ground of these countries as it is at the start
+        WATCH.extend(p for p in range(1, 20000) if mg.is_land(p) and w.controller_tag(p) in tags)
     now = {p: w.controller_tag(p) for p in WATCH}
     row["ctl"] = {p: t for p, t in now.items() if before.get(p) != t}
     before.update(now)

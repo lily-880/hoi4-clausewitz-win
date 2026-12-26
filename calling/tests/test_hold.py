@@ -6,19 +6,21 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).resolve().parent)]
 import hold  # noqa: E402
 import home  # noqa: E402
 import map_geometry as mg  # noqa: E402
-from test_home import BACK, DOOR, FAR, FOE, World, units  # noqa: E402
+from test_home import BACK, DOOR, FAR, FOE, LAND, OTHER, World, units  # noqa: E402
 
 
 class HoldTest(unittest.TestCase):
-    def run_hold(self, at, stacks, battles=(), foes=(FOE,), busy=(), state=None, cities=None):
+    def run_hold(self, at, stacks, battles=(), foes=(FOE,), busy=(), state=None, cities=None, reserve=()):
         doc = units(at, foes=foes)
         doc["world"]["combats"] = list(battles)
         doc["_ext"]["own_surrender"] = {"total_units": 1000, "surrender_limit_pct": 80.0}
+        doc["_ext"]["combat_reserves"] = {"7": {"attacker": [], "defender": list(reserve)}}
         w = World(stacks)
         w.victory_points = lambda p: (cities or {}).get(p, 0)
         home.survey(doc, w)
@@ -57,7 +59,7 @@ class HoldTest(unittest.TestCase):
         state = {}
         rows, _ = self.run_hold([(1, BACK), (2, BACK)], {FOE: 1}, state=state)
         u = next(u for u, (_, q) in rows.items() if q == DOOR)
-        self.assertEqual(state["hold"], {str(u): DOOR})
+        self.assertEqual(state["hold"], {str(u): [DOOR, DOOR]})
         rows, rep = self.run_hold([(u, BACK, 70.0, [DOOR]), (3 - u, BACK)], {FOE: 1}, state=state)
         self.assertEqual((rep["posts"][u], rows.get(u)), (DOOR, None))   # not called off for the other one
 
@@ -68,6 +70,13 @@ class HoldTest(unittest.TestCase):
         self.assertGreaterEqual(rep["core"][FAR], hold.GARRISON)
         _, rep = self.run_hold(at, {FOE: 1}, cities={FAR: 10, BACK: 1})  # ... here it is, but so few divisions hold one city
         self.assertEqual(list(rep["core"]), [FAR])
+
+    def test_a_town_near_the_line_has_a_garrison_before_he_comes(self):
+        at = [(1, DOOR), (2, FAR)]
+        _, rep = self.run_hold(at, {FOE: 1}, cities={BACK: hold.TOWN, FAR: 25})
+        self.assertEqual((rep["towns"], rep["posts"][1], rep["posts"][2]), ({BACK: 1}, DOOR, FAR))  # from a less urgent post
+        _, rep = self.run_hold(at, {FOE: 1}, cities={BACK: hold.TOWN - 1, FAR: 25})
+        self.assertEqual(rep["towns"], {})
 
     def test_the_garrison_of_the_core_is_not_sent_to_the_front(self):
         _, rep = self.run_hold([(i, BACK) for i in range(1, 4)], {FOE: 1}, cities={BACK: 25})
@@ -82,6 +91,48 @@ class HoldTest(unittest.TestCase):
         at = [(1, DOOR), *((i, BACK) for i in range(2, 14))]
         n = lambda rep: sum(1 for q in rep["posts"].values() if q == DOOR)  # noqa: E731
         self.assertGreater(n(self.run_hold(at, {FOE: 16}, cities={DOOR: 20})[1]), n(self.run_hold(at, {FOE: 16})[1]))
+
+    def test_the_tired_leave_the_reserve_of_a_battle_and_get_to_their_rest(self):
+        fight = {"combat_id": 7, "province_id": DOOR, "attacker_unit_ids": [900001], "defender_unit_ids": [1, 2]}
+        state = {}
+        at = [(1, DOOR, 60.0), (2, DOOR, 10.0)]
+        rows, rep = self.run_hold(at, {FOE: 1}, [fight], reserve=[2], state=state)
+        self.assertEqual((rep["posts"].get(1), 1 in rows), (DOOR, False))    # who fights stays
+        kind, camp = rows[2]
+        self.assertEqual((kind, rep["rest"], state["hold"]), ("move", 1, {"2": [camp, camp]}))
+        self.assertNotIn(FOE, mg.land_neighbours(camp))
+        rows, _ = self.run_hold([(1, DOOR, 60.0), (2, DOOR, 10.0, [camp])], {FOE: 1}, [dict(fight, defender_unit_ids=[1])], state=state)
+        self.assertNotIn(2, rows)                                            # on its way: not called back
+        rows, _ = self.run_hold([(1, DOOR, 60.0), (2, camp, 10.0)], {FOE: 1}, [dict(fight, defender_unit_ids=[1])], state=state)
+        self.assertEqual((rows, state["hold"]), ({}, {}))                    # there it rests
+
+    def test_out_of_a_battle_it_goes_step_by_step(self):
+        fight = {"combat_id": 7, "province_id": DOOR, "attacker_unit_ids": [900001], "defender_unit_ids": [1, 2]}
+        state = {}
+        next_door = [(10 + k, q) for k, q in enumerate(mg.land_neighbours(DOOR)) if q not in LAND and q not in OTHER]
+        with mock.patch.object(hold, "CAMP", 1):                             # so there is no room next door
+            rows, _ = self.run_hold([(1, DOOR, 60.0), (2, DOOR, 10.0), *next_door], {FOE: 1}, [fight], reserve=[2], state=state)
+            goal, step = state["hold"]["2"]
+            self.assertEqual(rows[2], ("move", step))
+            self.assertIn(step, mg.land_neighbours(DOOR))
+            self.assertNotEqual(goal, step)
+            rows, _ = self.run_hold([(1, DOOR, 60.0), (2, DOOR, 10.0, [step]), *next_door], {FOE: 1}, [fight], reserve=[2], state=state)
+            self.assertNotIn(2, rows)                                        # not out of the battle yet
+            rows, _ = self.run_hold([(1, DOOR, 60.0), (2, step, 10.0), *next_door], {FOE: 1}, [dict(fight, defender_unit_ids=[1])], state=state)
+            self.assertEqual((rows[2], state["hold"]["2"]), (("move", goal), [goal, goal]))
+
+    def test_the_fresh_leave_the_reserve_where_they_are_of_no_use(self):
+        fight = {"combat_id": 7, "province_id": DOOR, "attacker_unit_ids": [900001], "defender_unit_ids": [1, 2, 3, 4]}
+        rows, rep = self.run_hold([(i, DOOR) for i in range(1, 5)], {FOE: 1}, [fight], reserve=[2, 3, 4])
+        self.assertEqual({rows[i][0] for i in (2, 3, 4)}, {"move"})
+        self.assertEqual([i for i in (1, 2, 3, 4) if rep["posts"].get(i) == DOOR], [1])
+
+    def test_a_city_of_the_core_keeps_its_fresh_reserve(self):
+        fight = {"combat_id": 7, "province_id": DOOR, "attacker_unit_ids": [900001, 900002], "defender_unit_ids": [1, 2, 3, 4]}
+        at = [(1, DOOR), (2, DOOR), (3, DOOR), (4, DOOR, 10.0)]
+        rows, rep = self.run_hold(at, {FOE: 16}, [fight], reserve=[2, 3, 4], cities={DOOR: 25})
+        self.assertEqual([i for i in (1, 2, 3) if rep["posts"].get(i) == DOOR], [1, 2, 3])
+        self.assertEqual(rows.get(4, ("",))[0], "move")
 
     def test_the_tired_rest_behind_the_line_unless_a_post_is_empty(self):
         _, rep = self.run_hold([(1, DOOR), (2, BACK, hold.REST_ORG - 5)], {FOE: 9})
