@@ -249,7 +249,7 @@ def orders(doc: dict, state: dict, busy: set, world=None, exclude=(), pview: dic
         import hold
         out, rep = hold.orders(doc, state, busy, world)
         st.update(at={}, relief={}, free=[])
-        return out, [], {"lost": lost(doc), "danger": {}, "open": rep["empty"], "without": rep["empty"], "guards": {}, "relief": {},
+        return out, hold.stand(doc, state, pview or {}, planned or []), {"lost": lost(doc), "danger": {}, "open": rep["empty"], "without": rep["empty"], "guards": {}, "relief": {},
                          "army": st.get("army"), "hold": rep}
     g = _Ground(doc, world, home)
     at, relief, members = st.setdefault("at", {}), st.setdefault("relief", {}), set(st.get("members") or [])

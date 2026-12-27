@@ -326,7 +326,7 @@ WITHOUT_EFFECT = "ORDERS_WITHOUT_EFFECT"
 def _must_stop(rep: dict, unconfirmed: int) -> str:
     """After a posted order without the expected effect: why no more orders are given in this tick, or "". One division the
     game would not move (rules run 4, 1939-08-18: a valid move to the next province, no route, twice again on retry) is no
-    reason; several are, but the game goes on and the next tick is tried (fifteenth game as Poland, 1939-09-16: three
+    reason; several are, but the game goes on and the next tick is tried (thirteenth game as Poland, 1939-09-16: three
     divisions sent once more where they were going already ended the campaign). A dead process, a gate that did not open or
     a clock that runs end the campaign."""
     if rep.get("stop") or (rep.get("clock_after") or {}).get("pause") != 1:

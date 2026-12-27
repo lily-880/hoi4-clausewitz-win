@@ -4,8 +4,8 @@ The commander's staff needs directions ("past the enemy capital, seen from our f
 the memory reads (adjacency, controller) do not give. map/provinces.bmp paints every province in
 the colour listed in map/definition.csv; the mean pixel of a colour is the province centre.
 
-  python -I calling/map_geometry.py build      # writes tables/province_map.json and
-                                               # tables/supply_nodes.json (once per game version)
+  python -I calling/map_geometry.py build      # writes tables/province_map.json, tables/supply_nodes.json
+                                               # and tables/river_borders.json (once per game version)
 
 Coordinates are image pixels: x to the east, y to the SOUTH (bitmap rows top-down). The world map
 wraps east-west; distances here ignore the wrap (fine for one theatre, not across the date line).
@@ -21,10 +21,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 TABLE = HERE / "tables" / "province_map.json"
 SUPPLY_TABLE = HERE / "tables" / "supply_nodes.json"
+RIVER_TABLE = HERE / "tables" / "river_borders.json"
 GAME_DIR = Path(os.environ.get("HOI4_GAME_DIR", r"D:\STEAM\steam\steamapps\common\Hearts of Iron IV"))
 
 _cache: dict | None = None
 _supply: dict | None = None
+_rivers: dict | None = None
 
 
 def build(game_dir: Path = GAME_DIR) -> dict:
@@ -100,6 +102,37 @@ def build_supply(game_dir: Path = GAME_DIR) -> dict:
             "railways": [[r[0], *r[2:]] for r in rows("railways.txt") if len(r) >= 4]}
 
 
+def build_rivers(game_dir: Path = GAME_DIR) -> dict:
+    """Neighbouring provinces with a river between them. map/rivers.bmp paints it along the border, and the colour tells
+    how wide it is (index 0-6 small, 7-11 large: RIVER_SMALL_STOP_INDEX, RIVER_LARGE_STOP_INDEX in common/defines). A border
+    counts when more than half of it is river: of 1514 borders the game itself had told us about (has_river_crossing in our
+    captures, 2026-12-26) nine rivers were missed, and none was found where there is none."""
+    import numpy as np
+    from PIL import Image
+
+    ids = {}
+    for line in (game_dir / "map" / "definition.csv").read_text(encoding="utf-8", errors="replace").splitlines():
+        parts = line.split(";")
+        if len(parts) > 4 and parts[0].isdigit() and parts[4] == "land":
+            ids[(int(parts[1]) << 16) | (int(parts[2]) << 8) | int(parts[3])] = int(parts[0])
+    img = np.asarray(Image.open(game_dir / "map" / "provinces.bmp").convert("RGB"), dtype=np.uint32)
+    uniq, inv = np.unique(((img[:, :, 0] << 16) | (img[:, :, 1] << 8) | img[:, :, 2]).ravel(), return_inverse=True)
+    pid = np.array([ids.get(int(k), 0) for k in uniq], dtype=np.int64)[inv].reshape(img.shape[:2])
+    river = np.asarray(Image.open(game_dir / "map" / "rivers.bmp"))
+    wide = np.where(river <= 11, river.astype(np.int64) + 1, 0)  # 0 no river, else the index + 1
+    seen: dict[tuple[int, int], list[int]] = {}  # pixels of the border, those on a river, those on a large one
+    for a, b, ra, rb in ((pid[:, :-1], pid[:, 1:], wide[:, :-1], wide[:, 1:]), (pid[:-1], pid[1:], wide[:-1], wide[1:])):
+        m = (a != b) & (a > 0) & (b > 0)
+        for p, q, r in zip(np.minimum(a[m], b[m]).tolist(), np.maximum(a[m], b[m]).tolist(), np.maximum(ra[m], rb[m]).tolist()):
+            row = seen.setdefault((p, q), [0, 0, 0])
+            row[0] += 1
+            row[1] += r > 0
+            row[2] += r > 7
+    rows = sorted((k, v) for k, v in seen.items() if 2 * v[1] > v[0])
+    return {"source": "map/rivers.bmp + map/provinces.bmp (more than half of the border is river)",
+            "small": [list(k) for k, v in rows if 2 * v[2] <= v[1]], "large": [list(k) for k, v in rows if 2 * v[2] > v[1]]}
+
+
 def _supply_table() -> dict:
     global _supply
     if _supply is None:
@@ -124,6 +157,18 @@ def supply_hubs() -> frozenset:
 def rail_neighbours(pid: int) -> list[int]:
     """Provinces joined to this one by railway."""
     return _supply_table()["links"].get(pid, [])
+
+
+def river(a: int, b: int) -> int:
+    """What lies between two neighbouring provinces: 0 no river, 1 a small one, 2 a large one."""
+    global _rivers
+    if _rivers is None:
+        try:
+            t = json.loads(RIVER_TABLE.read_text(encoding="utf-8"))
+            _rivers = {tuple(k): n for n, name in ((1, "small"), (2, "large")) for k in t[name]}
+        except (OSError, ValueError, KeyError):
+            _rivers = {}
+    return _rivers.get((min(a, b), max(a, b)), 0)
 
 
 def table() -> dict:
@@ -188,3 +233,7 @@ if __name__ == "__main__":
         data = build_supply()
         SUPPLY_TABLE.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
         print("supply hubs", len(data["provinces"]), "->", SUPPLY_TABLE)
+    if sys.argv[1:] in (["build"], ["build-rivers"]):
+        data = build_rivers()
+        RIVER_TABLE.write_text(json.dumps(data, separators=(",", ":")), encoding="utf-8")
+        print("borders with a river", len(data["small"]), "small,", len(data["large"]), "large ->", RIVER_TABLE)

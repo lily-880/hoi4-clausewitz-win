@@ -3,6 +3,7 @@
 campaign with a fake live reader. No game."""
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -16,10 +17,12 @@ from test_home import BACK, BORDER, DOOR, FAR, FOE, LAND, OTHER, World, units  #
 
 
 class HoldTest(unittest.TestCase):
-    def run_hold(self, at, stacks, battles=(), foes=(FOE,), busy=(), state=None, cities=None, reserve=(), ally=(), seen=()):
+    def run_hold(self, at, stacks, battles=(), foes=(FOE,), busy=(), state=None, cities=None, reserve=(), ally=(), seen=(), held=None, size=None):
         doc = units(at, foes=foes)
         doc["world"]["combats"] = list(battles)
-        doc["_ext"]["own_surrender"] = {"total_units": 1000, "surrender_limit_pct": 80.0}
+        for u in doc["world"]["own_units"]:
+            u["strength"] = {"current": (size or {}).get(int(u["unit_id"]), 200.0)}
+        doc["_ext"]["own_surrender"] = {"total_units": 1000, "surrender_limit_pct": 80.0, "held_units": held}
         doc["_ext"]["combat_reserves"] = {"7": {"attacker": [], "defender": list(reserve)}}
         if seen:
             doc["world"]["visible_units"] = [{"unit_id": u, "province_id": p, "relation_to_player": "enemy"} for u, p in seen]
@@ -44,6 +47,14 @@ class HoldTest(unittest.TestCase):
     def test_one_who_is_marched_away_from_an_endangered_province_is_stopped(self):
         rows, _ = self.run_hold([(1, DOOR, 70.0, [BACK])], {FOE: 1})
         self.assertEqual(rows[1], ("cancel", None))
+
+    def test_who_is_in_the_battle_next_door_already_gets_no_order(self):
+        fight = {"combat_id": 7, "province_id": DOOR, "attacker_unit_ids": [900001], "defender_unit_ids": [1, 2, 3]}
+        at = [(1, DOOR, 60.0), (2, BACK, 5.0), (3, BACK, 60.0)]        # 2 and 3 are on their way into it
+        for reserve in ((), (2, 3)):
+            with mock.patch.object(hold, "_heart", lambda g, danger, points: {FAR}), mock.patch.object(hold, "_open", lambda g, heart: {FAR}):
+                rows, _ = self.run_hold(at, {FOE: 1}, [fight], reserve=reserve, held=900)
+            self.assertEqual((rows.get(2), rows.get(3)), (None, None))
 
     def test_he_who_defends_is_left_alone(self):
         fight = {"province_id": DOOR, "attacker_unit_ids": [900001, 900002, 900003], "defender_unit_ids": [1]}
@@ -73,6 +84,187 @@ class HoldTest(unittest.TestCase):
         self.assertGreaterEqual(rep["core"][FAR], hold.GARRISON)
         _, rep = self.run_hold(at, {FOE: 1}, cities={FAR: 10, BACK: 1})  # ... here it is, but so few divisions hold one city
         self.assertEqual(list(rep["core"]), [FAR])
+
+    def test_who_is_far_weaker_holds_the_cities_that_cost_least(self):
+        doc = {"_ext": {"own_surrender": {"total_units": 1500, "surrender_limit_pct": 80.0}}}  # 300 points keep us alive
+        towns = {1: 25.0, 2: 10.0, 3: 20.0, 4: 5.0, 5: 1.0}
+        with mock.patch.object(hold, "siege", {1: 3.0, 2: 1.3, 3: 2.7, 4: 5.4, 5: 9.0}.get):
+            self.assertEqual(hold.core(doc, towns), [1, 3])                  # by value
+            self.assertEqual(hold.core(doc, towns, True), [1, 2, 3])         # the cheapest to hold, and one more for the day 2 falls
+            self.assertEqual(hold.core(doc, {q: v for q, v in towns.items() if q != 2}, True, [1, 3]), [1, 3, 4])  # it fell
+            self.assertEqual(hold.core(doc, {5: 1.0, 1: 25.0, 4: 5.0}, True), [1, 4, 5])  # all together are not enough
+            self.assertEqual(hold.core(doc, {1: 40.0, 2: 10.0}, True), [1])  # one alone is
+            self.assertEqual(hold.core(doc, {}, True), [])
+        with mock.patch.object(hold, "siege", {1: 3.0, 2: 1.3, 3: 2.7, 6: 3.3}.get):
+            for edge, third in (((), 3), ((3,), 6)):                         # he will be at 3 tomorrow
+                self.assertEqual(hold.core(doc, {1: 25.0, 2: 10.0, 3: 20.0, 6: 10.0}, True, (), edge), [1, 2, third])
+        self.assertEqual(hold.core({}, {2: 30.0}, True), [])
+        self.assertLess(hold.siege(362), hold.siege(3544))                   # a port with three neighbours; a capital behind a river
+        self.assertLess(hold.siege(3544), hold.siege(3458) / 1.5)            # a town on open ground
+        at = [(1, DOOR), *((i, BACK) for i in range(2, 18))]
+        for held, state, stand in ((900, {"far_weaker": [1]}, [FAR, BACK]), (450, {}, [FAR])):  # 200 keep us alive
+            self.assertEqual(list(self.run_hold(at, {FOE: 1}, cities={FAR: 15, BACK: 4}, held=held, state=state)[1]["core"]), stand)
+
+    def test_the_city_with_which_the_war_is_lost_gets_as_much_as_the_capital(self):
+        at = [(1, DOOR), *((i, BACK) for i in range(2, 14)), *((i, FAR) for i in range(14, 25))]
+        def in_it(capital):
+            with mock.patch.object(hold, "siege", lambda q: 2.0), mock.patch.object(hold, "core", lambda *a: [FAR, BACK]):
+                posts = self.run_hold(at, {FOE: 1}, cities={FAR: capital, BACK: 8}, held=900, state={"far_weaker": [1]})[1]["posts"]
+            return sum(1 for q in posts.values() if q == BACK)
+        self.assertEqual(in_it(15), 8)                                       # 200 keep us alive
+        self.assertLess(in_it(25), 7)                                        # the capital alone is enough: a spare one
+
+    def test_a_city_is_held_with_the_ability_of_a_general(self):
+        def unit(u, p, org, army=1):
+            return {"unit_id": u, "province_id": p, "organization": org, "strength": {"current": 200.0 - u}, "formation": {"army_id": army},
+                    "template": {"battalions": [{"type": "infantry", "count": 9}]}}
+        worth = {str(FAR): 251, str(DOOR): 101, str(BACK): 101}
+        def run(units, points=50.0, running=(), state=None, at=(DOOR,), leaders=(7, 8), forts=(FAR, DOOR), line=0.0):
+            state = state if state is not None else {}
+            state.update(stand=state.get("stand", True), forts=list(forts), must=298, worth=worth)
+            doc = {"world": {"own_units": units, "combats": [{"combat_id": 5 + k, "province_id": p, "attacker_unit_ids": [*range(900001, 900007)],
+                                                             "defender_unit_ids": [u["unit_id"] for u in units if u["province_id"] == p]} for k, p in enumerate(at)]},
+                   "_ext": {"command_power": points, "abilities": list(running), "combat_reserves": {"5": {"defender": [3]}}}}
+            armies = sorted({u["formation"]["army_id"] for u in units})
+            pview = {"armies": [{"army_id": a, "leader_id": {1: 11, 9: 7, 10: 8}.get(a)} for a in armies], "army_groups": [{"army_group_id": 4, "army_ids": [1]}],
+                     "unassigned_leaders": [{"leader_id": i, "rank": "general"} for i in leaders]}
+            with mock.patch("staff.leader_scores", return_value={7: {"defense": 5}, 8: {"defense": 2}}), mock.patch.object(hold, "LINE_POINTS", line):
+                return hold.stand(doc, state, pview), state
+        units = [unit(1, DOOR, 40.0), unit(2, DOOR, 30.0), unit(3, DOOR, 50.0), unit(4, BACK, 50.0)]
+        rows, state = run(units)
+        self.assertEqual([(r["type"], r.get("unit_ids"), r.get("army_id"), r["leader_id"], r.get("army_group_id")) for r in rows],
+                         [("transfer", [1, 2], None, 7, 4), ("ability", None, None, 7, None)])
+        self.assertEqual(state["stands"], {str(DOOR): 7})                        # not the reserve, not those elsewhere
+        for u in units[:2]:
+            u["formation"]["army_id"] = 9
+        rows, state = run(units, state=state)
+        self.assertEqual([(r["type"], r["leader_id"], r["ability"]) for r in rows], [("ability", 7, "last_stand")])
+        self.assertEqual(state["guards"]["members"], [1, 2])
+        self.assertEqual(run(units, state=state, running=[{"leader_id": 7, "ability": "last_stand"}])[0], [])   # a week each time
+        with mock.patch.object(hold, "SOON", 4.0):                               # it holds for weeks without
+            self.assertEqual(run(units, state=state)[0], [])
+        units[0]["organization"] = units[1]["organization"] = 55.0
+        self.assertEqual(run(units, state=state)[0], [])                         # not tired
+        units[0]["organization"] = units[1]["organization"] = 30.0
+        self.assertEqual(run(units, points=1.0)[0], [])                          # cannot be paid
+        self.assertEqual(run(units, points=None)[0], [])                         # an old recording
+        self.assertEqual(run(units, state={"stand": False})[0], [])
+        # with a spare city the one that falls first is given up, unless there is more command power than can be kept
+        both = [*units, unit(5, BACK, 40.0), unit(6, FAR, 50.0)]
+        state = {"stands": {str(DOOR): 7}}
+        self.assertEqual([r["type"] for r in run(both, state=dict(state), at=(DOOR,), forts=(FAR, DOOR, BACK))[0]], [])
+        self.assertEqual([r["type"] for r in run(both, points=70.0, state=dict(state), at=(DOOR,), forts=(FAR, DOOR, BACK))[0]], ["ability"])
+        # two at a time, each with its own general; the general of a city that is lost goes to the next one
+        rows, state = run([*units, unit(5, BACK, 30.0), unit(7, BACK, 30.0)], state=dict(state), at=(DOOR, BACK))
+        self.assertEqual([(r["type"], r.get("leader_id")) for r in rows], [("ability", 7)])   # not one of the cities we hold to the last
+        rows, state = run([*units, unit(5, BACK, 30.0), unit(7, BACK, 30.0)], state={"stands": {str(DOOR): 7}}, at=(DOOR, BACK), forts=(DOOR, BACK))
+        self.assertEqual([(r["type"], r.get("leader_id")) for r in rows], [("ability", 7), ("transfer", 8), ("ability", 8)])
+        rows, state = run([unit(1, BACK, 30.0), unit(2, FAR, 30.0, 9)], state={"stands": {str(DOOR): 7}}, at=(BACK,), forts=(FAR, BACK))
+        self.assertEqual(([(r["type"], r.get("unit_ids"), r.get("army_id")) for r in rows], state["stands"]),
+                         ([("transfer", [1], 9), ("transfer", [2], 1), ("ability", None, None)], {str(BACK): 7}))
+        # in the line: those hit hardest of those who can bear it for a week (six on four, not six on one), however fresh they are
+        line, rear = [unit(1, DOOR, 56.0), *(unit(u, BACK, 56.0) for u in (2, 4, 5, 6))], {"stand": False, "rear": [FAR], "ways": [FAR]}
+        rows, state = run(line, at=(DOOR, BACK), forts=(), line=22.0, state=dict(rear))
+        self.assertEqual([(r["type"], r.get("unit_ids"), r["leader_id"]) for r in rows], [("transfer", [2, 4, 5, 6], 7), ("ability", None, 7)])
+        self.assertEqual((state["stands"], state["stood"]["2"]), ({"line": 7}, [198.0, 14]))
+        self.assertEqual(run(line, at=(DOOR, BACK), forts=(), line=22.0, state={"stand": False, "rear": []})[0], [])  # cut off within the week
+        self.assertEqual(run(line, at=(DOOR, BACK), points=16.0, line=22.0, state={"rear": [FAR]})[0], [])   # that much stays for the cities
+        for u in line[1:]:
+            u["formation"]["army_id"] = 9
+        def later(**new):  # while it runs
+            rows, after = run(line, at=(DOOR, BACK), forts=(), line=22.0, state={**json.loads(json.dumps(state)), **new}, running=[{"leader_id": 7, "ability": "last_stand"}])
+            return [(r["type"], r.get("unit_ids"), r.get("army_id")) for r in rows], after["stood"]["2"][1]
+        self.assertEqual(later(), ([], 13))
+        self.assertEqual(later(rear=[])[0], [("transfer", [2, 4, 5, 6], 1)])            # about to be cut off: they must be able to retreat
+        self.assertEqual(later(rear=[], ways=[])[0], [])                                # no way out: better so than worn out
+        line[1]["strength"]["current"] = 90.0
+        self.assertEqual(later()[0], [("transfer", [2], 1)])                            # half of his strength is gone
+
+    def test_when_there_is_no_ground_left_to_rest_on_all_go_into_the_cities(self):
+        fight = {"combat_id": 7, "province_id": DOOR, "attacker_unit_ids": [900001, 900002], "defender_unit_ids": [1, 2]}
+        at = [(1, DOOR), (2, DOOR), (3, BACK), (4, BACK), (5, BACK, 10.0), (6, FAR)]
+        def run(over, held=450):
+            state = {"far_weaker": [1], "over": over}
+            with mock.patch.object(hold, "CAMP", 0 if over else 100):
+                rows, rep = self.run_hold(at, {FOE: 2}, [fight], cities={FAR: 30}, held=held, state=state)
+            return rows, rep["posts"], state["over"]
+        rows, posts, over = run(True)
+        self.assertEqual((set(posts.values()), over), ({FAR}, True))
+        self.assertEqual((rows[1], rows[2]), (("move", BACK), ("move", BACK)))   # out of the battle, one province at a time
+        self.assertEqual({rows[u][1] for u in (3, 4, 5)}, {FAR})
+        self.assertIsNone(rows.get(6))
+        for rows, posts, over in (run(False), run(True, 900)):                   # there is; or we hold more than twice what we must
+            self.assertEqual((posts[1], posts[2], over), (DOOR, DOOR, False))
+
+    def test_they_go_where_they_keep_us_alive_longest(self):
+        points, price = {1: 25.0, 2: 10.0, 3: 5.0}, {1: 3.0, 2: 1.3, 3: 5.4}
+        with mock.patch.object(hold, "siege", price.get):
+            pick = lambda port, before=(): hold._shelters([1, 2, 3], [1, 3], {2: port}.get, 40.0, points, 298, before)  # noqa: E731
+            self.assertEqual(pick(10.0), [1])                                    # the port lasts longer than both of the others would
+            self.assertEqual(pick(1.0), [1, 3])                                  # it falls soon: without another city it is over
+            self.assertEqual(pick(9.0, [1, 3]), [1, 3])                          # not much better: no other choice
+            self.assertEqual(hold._shelters([1, 3], [1, 3], None, 40.0, points, 298), [1, 3])
+            self.assertEqual(hold._shelters([1, 3], [], None, 40.0, points, 298), [])
+
+    def test_the_last_stand_is_for_those_he_presses_hard(self):
+        fight = {"combat_id": 7, "province_id": DOOR, "attacker_unit_ids": [900001], "defender_unit_ids": [1]}
+        at, state = [(1, DOOR), *((i, BACK) for i in range(2, 21))], {"far_weaker": [1]}
+        stood = []
+        with mock.patch.object(hold, "PRESS_N", 4):
+            for _ in range(6):                                               # one of his for twenty of ours
+                self.run_hold(at, {FOE: 1}, [fight], cities={FAR: 30}, held=900, state=state)
+                stood.append(state["stand"])
+        self.assertEqual(stood, [True] * 2 + [False] * 4)                    # who does not know yet expects the worst
+        state.update(press=0.3)
+        self.run_hold(at, {FOE: 1}, [fight], cities={FAR: 30}, held=900, state=state)
+        self.assertFalse(state["stand"])                                     # ... and does not go back and forth
+        state.update(press=0.6)
+        self.run_hold(at, {FOE: 1}, [fight], cities={FAR: 30}, held=900, state=state)
+        self.assertTrue(state["stand"])
+        self.run_hold(at, {FOE: 1}, [fight], cities={FAR: 30}, held=900, state=(calm := {"press": 0.6}))
+        self.assertFalse(calm["stand"])                                      # he may attack: we are not far weaker
+
+    def test_the_choice_of_these_cities_stays(self):
+        at, state = [(1, DOOR), *((i, BACK) for i in range(2, 9)), (9, FAR), (10, FAR)], {"far_weaker": [1]}
+        cities, price = {FAR: 24, BACK: 24}, {FAR: 1.0, BACK: 2.0}
+        with mock.patch.object(hold, "siege", lambda q: price.get(q, 9.0)), mock.patch.object(hold, "CORE_AHEAD", 20):
+            self.assertEqual(list(self.run_hold(at, {FOE: 1}, cities=cities, held=900, state=state)[1]["core"]), [FAR])
+            self.assertEqual(state["forts"], [FAR])
+            with mock.patch.object(hold, "_open", lambda g, heart: {DOOR}):  # a battle on the way there: two are in it, they stay
+                rows, rep = self.run_hold(at, {FOE: 1}, cities=cities, held=900, state=state)
+                self.assertEqual((list(rep["core"]), rows.get(9), rows.get(10)), ([FAR], None, None))
+                rows, rep = self.run_hold(at[:-2], {FOE: 1}, cities=cities, held=900, state=state)  # nobody in it: another one
+                self.assertEqual(list(rep["core"]), [BACK])
+
+    def test_who_stands_in_such_a_city_stays_whoever_is_on_the_way(self):
+        at = [(1, DOOR), *((i, BACK, 60.0, [FAR]) for i in range(2, 8)), (8, FAR), (9, FAR)]
+        state = {"far_weaker": [1], "forts": [FAR], "hold": {str(i): [FAR, FAR] for i in range(2, 8)}}
+        rows, rep = self.run_hold(at, {FOE: 1}, cities={FAR: 30}, held=900, state=state)
+        self.assertEqual((rep["posts"].get(8), rep["posts"].get(9), rows.get(8), rows.get(9)), (FAR, FAR, None, None))
+
+    def test_these_cities_get_big_divisions(self):
+        at = [(1, DOOR), *((i, BACK) for i in range(2, 6)), *((i, FAR) for i in range(6, 14))]
+        small = {i: 50.0 for i in range(2, 6)}
+        def big_ones(state):
+            with mock.patch.object(hold, "siege", lambda q: 1.25):
+                posts = self.run_hold(at, {FOE: 1}, cities={BACK: 30}, held=900, state=state, size=small)[1]["posts"]
+            return sum(1 for u, q in posts.items() if q == BACK and u > 5)
+        self.assertEqual((big_ones({"far_weaker": [1]}), big_ones({})), (4, 1))   # four small ones count as one; as four
+
+    def test_the_capital_is_filled_up_while_its_neighbours_fall(self):
+        at = [(1, DOOR), *((i, BACK) for i in range(2, 7)), *((i, FAR, 30.0) for i in range(7, 12)), *((i, FAR, 60.0) for i in range(12, 22))]
+        def garrison(lost, held=450):
+            with mock.patch.object(hold, "_lost", lambda g, q: lost):
+                posts = self.run_hold(at, {FOE: 1}, cities={BACK: 30}, held=held, state={"far_weaker": [1]})[1]["posts"]
+            return [u for u, q in posts.items() if q == BACK]
+        with mock.patch.object(hold, "siege", lambda q: 3.0):
+            self.assertEqual(len(garrison(0.25)), 12)                          # he is one province away
+        with mock.patch.object(hold, "siege", lambda q: 1.0):
+            self.assertEqual(len(garrison(0.25)), 4)
+        with mock.patch.object(hold, "siege", lambda q: 1.0):
+            half, most = garrison(0.5), garrison(0.75)
+        self.assertEqual((len(half), len(most)), (9, 14))
+        self.assertFalse(set(half) & set(range(7, 12)))                        # the fresh ones first
 
     def test_a_town_near_the_line_has_a_garrison_before_he_comes(self):
         at = [(1, DOOR), (2, FAR)]
@@ -144,6 +336,22 @@ class HoldTest(unittest.TestCase):
             self.assertEqual(self.run_hold([(1, DOOR), (2, DOOR), (3, DOOR)], {FOE: 2})[0].get(3), ("move", FAR))
         with mock.patch.object(hold, "_heart", lambda g, danger, points: {BACK, FAR}):  # one step away from it: no hurry
             self.assertIsNone(self.run_hold([(1, DOOR), (2, DOOR), (3, DOOR)], {FOE: 2})[0].get(3))
+
+    def test_what_is_cut_off_is_held_by_the_most_worn_out_one(self):
+        fight = {"combat_id": 7, "province_id": DOOR, "attacker_unit_ids": [900001, 900002], "defender_unit_ids": [1, 2, 3]}
+        door = {"combat_id": 8, "province_id": BACK, "attacker_unit_ids": [900003], "defender_unit_ids": [4]}
+        at = [(1, DOOR, 40.0), (2, DOOR, 9.0), (3, DOOR, 50.0)]
+        def run(ways, more=(), battles=(), held=900, state=None):
+            with mock.patch.object(hold, "_heart", lambda g, danger, points: {FAR}), mock.patch.object(hold, "_open", lambda g, heart: ways):
+                rows = self.run_hold([*at, *more], {FOE: 2}, [fight, *battles], cities={DOOR: 25}, held=held, state=state)[0]
+            return [rows.get(u) for u in (1, 2, 3)]
+        self.assertEqual(run({FAR}), [("move", BACK), None, ("move", BACK)])
+        self.assertEqual(run({FAR, BACK}), [None] * 3)                         # there is a way he does not attack
+        self.assertEqual(run({FAR}, [(4, BACK, 60.0)], [door]), [None] * 3)    # the battle on the last one will take long
+        self.assertEqual(run({FAR}, [(4, BACK, 5.0)], [door])[1], None)
+        self.assertEqual(run({FAR}, [(4, BACK, 5.0)], [door])[2], ("move", BACK))
+        self.assertEqual(run({FAR}, held=460), [None] * 3)                     # without this city we would surrender
+        self.assertEqual(run({FAR}, state={"far_weaker": [1]}), [None] * 3)    # one of those we hold to the last
 
     def test_the_reserve_leaves_a_closing_ring_even_to_a_crowded_province(self):
         fight = {"combat_id": 7, "province_id": DOOR, "attacker_unit_ids": [900001, 900002], "defender_unit_ids": [1, 2]}

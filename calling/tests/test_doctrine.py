@@ -14,6 +14,7 @@ sys.path[:0] = [str(ROOT / "calling"), str(ROOT / "scripts")]
 
 import doctrine  # noqa: E402
 import orbat  # noqa: E402
+import plan_orders  # noqa: E402
 import staff  # noqa: E402
 import world_live  # noqa: E402
 
@@ -56,6 +57,55 @@ class RunStateTest(unittest.TestCase):
         self.assertTrue(self.beat("BBB", 9))
         self.assertTrue(self.beat("BBB", 10, "war two"))
         self.assertFalse(self.beat("BBB", 11, "war two"))
+
+
+class AppointmentTest(unittest.TestCase):
+    """Who cannot lead is not named again; that shows only once the clock has gone on."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        p = mock.patch.object(plan_orders, "UNAVAILABLE_FILE", Path(d.name) / "unavailable.json")
+        p.start()
+        self.addCleanup(p.stop)
+
+    def check(self, hour, at=None, led=None):
+        """Leader 7 stands at army or group `at`; `led`: army or group -> leader."""
+        return plan_orders._check_appointments({7: {"key": "seven", "assigned_group": at}, 8: {"key": "eight", "assigned_group": 5}},
+                                               {5: None} if led is None else led, hour)
+
+    def test_one_the_game_took_away_again_is_marked_the_next_beat(self):
+        plan_orders._pend(7, 5, 100)
+        self.assertEqual(self.check(100, 5, {5: 7}), set())  # the view is read again in the same beat: he still holds
+        self.assertEqual(self.check(112), {"seven"})
+        self.assertEqual(self.check(124), {"seven"})
+
+    def test_one_who_holds_is_free_for_other_posts_later(self):
+        plan_orders._pend(7, 5, 100)
+        self.assertEqual(self.check(112, 5, {5: 7}), set())
+        self.assertEqual(self.check(124), set())
+
+    def test_the_army_that_has_no_leader_counts_though_he_still_points_at_it(self):
+        plan_orders._pend(7, 5, 100)
+        self.assertEqual(self.check(112, 5, {5: None}), {"seven"})
+
+    def test_nothing_is_said_of_an_army_that_is_gone_another_game_or_one_who_gave_way(self):
+        plan_orders._pend(7, 5, 100)
+        self.assertEqual(self.check(112, None, {}), set())
+        for hour in (99, 149):
+            plan_orders._pend(7, 5, 100)
+            self.assertEqual(self.check(hour), set())
+            self.assertEqual(self.check(112), set())  # forgotten
+        plan_orders._pend(7, 5, 100)
+        plan_orders._pend(8, 5, 100)
+        self.assertEqual(self.check(112, None, {5: 8}), set())
+
+    def test_one_the_game_refuses_is_marked_too(self):
+        for stop, marked in (("ISVALID_FALSE", {"seven"}), ("NOT_PAUSED", set())):
+            with mock.patch.object(orbat, "appoint", lambda *a, **k: {"ok": False, "stop": stop}):
+                self.assertFalse(plan_orders._name(7, 5, True, 100))
+            self.assertEqual(self.check(112), marked)
+            plan_orders.UNAVAILABLE_FILE.unlink(missing_ok=True)
 
 
 class TraitsTest(unittest.TestCase):

@@ -35,5 +35,11 @@ class MapTest(unittest.TestCase):
             self.assertNotIn(b, mg.neighbours(a))
 
 
+class Rivers(unittest.TestCase):
+    def test_rivers_between_provinces(self):
+        self.assertEqual((mg.river(3544, 6259), mg.river(6259, 3544)), (2, 2))   # the Vistula at Warsaw, both ways
+        self.assertEqual((mg.river(388, 3532), mg.river(3544, 3544)), (1, 0))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -31,7 +31,8 @@ import commander_view as cv  # noqa: E402
 
 TYPES = ("front_line", "offensive_line", "delete_offensive_line", "execute", "create_army",
          "create_army_group", "appoint", "promote", "air_attach", "air_mission", "learn_trait", "execution_type",
-         "supply_trucks", "transfer")
+         "supply_trucks", "transfer", "ability")
+ABILITIES = ("last_stand", "force_attack")  # of a general, paid with command power for every battalion under him
 AIR_MISSIONS = ("air_superiority", "cas")  # the two missions for supporting the land war
 MAX_PER_TICK = 12
 ARMY_MAX = 24
@@ -53,22 +54,45 @@ def _save_unavailable(data: dict) -> None:
     UNAVAILABLE_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def _pend(leader_id: int, group_id: int) -> None:
+def _hour(s) -> int | None:
+    try:
+        return (s.clock() or {}).get("hour_tick")
+    except Exception:
+        return None
+
+
+def _pend(leader_id: int, group_id: int, hour: int | None = None) -> None:
+    """To be checked once the clock has gone on. Who was named for the same army or group before him gave way to him."""
     data = _load_unavailable()
-    data.setdefault("pending_appointments", {})[str(leader_id)] = {"group_id": group_id}
+    pend = {k: p for k, p in (data.get("pending_appointments") or {}).items() if p["group_id"] != group_id}
+    data["pending_appointments"] = {**pend, str(leader_id): {"group_id": group_id, "hour": hour}}
     _save_unavailable(data)
 
 
-def _check_appointments(leaders_live: dict) -> set:
-    """Mark leaders whose last appointment the game revoked; return the unavailable keys."""
+def _name(leader_id: int, group_id: int, live: bool, hour: int | None = None) -> bool:
+    """The leader of a new army or army group. The game may refuse him, or take him away again within hours (characters on
+    the roster who cannot lead, such as the soldier bear of game 23 as Poland: named six beats running)."""
+    import orbat
+    res = orbat.appoint(leader_id, group_id, live)
+    if live and (res.get("ok") or res.get("stop") == "ISVALID_FALSE"):
+        _pend(leader_id, group_id, hour)
+    return bool(res.get("ok"))
+
+
+def _check_appointments(leaders_live: dict, led: dict | None = None, hour: int | None = None) -> set:
+    """Mark leaders whose last appointment the game refused or revoked; return the unavailable keys. `led`: army or group ->
+    its leader. Nothing is said within the hour of the appointment (the view is read again after every order of a beat), of an
+    army that is gone, or of what is older than two days (another game)."""
     data = _load_unavailable()
     pend = data.get("pending_appointments", {})
     changed = False
     for lid_s, p in list(pend.items()):
-        l = leaders_live.get(int(lid_s))
-        if l is None:
+        age = hour - p["hour"] if hour is not None and p.get("hour") is not None else 1
+        if age == 0:
             continue
-        if l["assigned_group"] != p["group_id"]:
+        l = leaders_live.get(int(lid_s))
+        if l is not None and 0 < age <= 48 and (led is None or p["group_id"] in led) and (
+                l["assigned_group"] != p["group_id"] or (led or {}).get(p["group_id"], int(lid_s)) != int(lid_s)):
             data["unavailable"][l["key"]] = "任命后被游戏撤销"
         pend.pop(lid_s)
         changed = True
@@ -191,7 +215,8 @@ def view(doc: dict, session=None) -> dict:
     leaders_live = {l["leader_id"]: l for l in snap["leaders"]}
     leader_info = {l.get("leader_id"): l for l in (doc.get("world") or {}).get("leaders", [])}
 
-    unavailable = _check_appointments(leaders_live)
+    unavailable = _check_appointments(leaders_live, {g["id"]: g.get("leader_id") for th in snap["theatres"]
+                                                     for g in th["armies"] + th["army_groups"]}, _hour(s))
 
     def rank_of(lid):
         return (leaders_live.get(lid) or {}).get("rank") if lid is not None else None
@@ -557,6 +582,10 @@ def validate(order: dict, doc: dict, pview: dict) -> str | None:
         if order.get("trait") not in (row.get("learnable_traits") or []):
             return f"该将领现在不能学这个特质；可学的是：{row.get('learnable_traits')}"
         return None
+    if t == "ability":
+        if order.get("leader_id") not in {a.get("leader_id") for a in pview.get("armies", [])} - {None}:
+            return "只有正在指挥集团军的将领才能用技能"
+        return None if order.get("ability") in ABILITIES else f"技能只能是 {ABILITIES} 之一"
     if t == "promote":
         if order.get("leader_id") not in free:
             return "只能晋升空闲的将领（先免去职务或另选）"
@@ -871,9 +900,7 @@ def apply(order: dict, pview: dict, live: bool = True) -> dict:
         res = orbat.create_army(snap["theatres"][0]["id"], order["unit_ids"], live)
         new = [a["id"] for th in orbat.snapshot(s)["theatres"] for a in th["armies"] if a["id"] not in before]
         if res.get("ok") and new and order.get("leader_id"):
-            res["appoint"] = orbat.appoint(order["leader_id"], new[0], live).get("ok")
-            if res["appoint"] and live:
-                _pend(order["leader_id"], new[0])
+            res["appoint"] = _name(order["leader_id"], new[0], live, _hour(s))
         res["army_id"] = new[0] if new else None
         return res
     if t == "transfer" and order.get("army_id") is not None:
@@ -889,9 +916,7 @@ def apply(order: dict, pview: dict, live: bool = True) -> dict:
         res = orbat.create_army(snap["theatres"][0]["id"], order["unit_ids"], live, army_group_id=order.get("army_group_id"))
         new = [a["id"] for th in orbat.snapshot(s)["theatres"] for a in th["armies"] if a["id"] not in before]
         if res.get("ok") and new and order.get("leader_id"):
-            res["appoint"] = orbat.appoint(order["leader_id"], new[0], live).get("ok")
-            if res["appoint"] and live:
-                _pend(order["leader_id"], new[0])
+            res["appoint"] = _name(order["leader_id"], new[0], live, _hour(s))
         res["army_id"] = new[0] if new else None
         if res.get("ok") and live and not new:
             res.update(ok=False, stop="命令已下达，但没有建成新的集团军")
@@ -901,9 +926,7 @@ def apply(order: dict, pview: dict, live: bool = True) -> dict:
         res = orbat.create_army_group(snap["theatres"][0]["id"], order["army_ids"], live)
         new = [g["id"] for th in orbat.snapshot(s)["theatres"] for g in th["army_groups"] if g["id"] not in before]
         if res.get("ok") and new and order.get("leader_id"):
-            res["appoint"] = orbat.appoint(order["leader_id"], new[0], live).get("ok")
-            if res["appoint"] and live:
-                _pend(order["leader_id"], new[0])
+            res["appoint"] = _name(order["leader_id"], new[0], live, _hour(s))
         res["army_group_id"] = new[0] if new else None
         return res
     def leader_now(lid):
@@ -913,9 +936,7 @@ def apply(order: dict, pview: dict, live: bool = True) -> dict:
         if res.get("ok") and live and leader_now(order["leader_id"]).get("assigned_group") != order["group_id"]:
             res.update(ok=False, stop="游戏没有接受这次任命")
         elif res.get("ok") and live:  # checked again next tick: the game may revoke it
-            data = _load_unavailable()
-            data.setdefault("pending_appointments", {})[str(order["leader_id"])] = {"group_id": order["group_id"]}
-            _save_unavailable(data)
+            _pend(order["leader_id"], order["group_id"], _hour(s))
         return res
     if t in ("air_attach", "air_mission"):
         import air_orders as ao
@@ -963,6 +984,8 @@ def apply(order: dict, pview: dict, live: bool = True) -> dict:
             if order["trait"] not in (ltr.leader_traits(s).get(order["leader_id"]) or []):
                 res.update(ok=False, stop="特质没有加上")
         return res
+    if t == "ability":
+        return orbat.ability(order["leader_id"], order["ability"], live)
     if t == "promote":
         res = orbat.promote(order["leader_id"], live)
         if res.get("ok") and live and leader_now(order["leader_id"]).get("rank") != "field_marshal":

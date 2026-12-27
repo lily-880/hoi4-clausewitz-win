@@ -761,7 +761,16 @@ def _capture_once():
                 if facing_tags:
                     own_watch.append(pid_)
                     own_watch_detail[pid_] = facing_tags
+        try:  # what our generals could pay their abilities with, and which of these run (orbat.ability)
+            import types
+            import orbat
+            us = types.SimpleNamespace(p=p, country=country_ptrs[me])
+            command_power, abilities = round(orbat.command_power(us), 2), orbat.active_abilities(us)
+        except Exception:
+            command_power, abilities = None, []
         commander_ext = {
+            'command_power': command_power,
+            'abilities': abilities,
             'combat_reserves': combat_reserves,
             'own_border': [{'province_id': k, **v} for k, v in sorted(own_border.items())],
             'enemy_border': [dict({'province_id': k, 'controller': {'index': v, 'tag': tag_of(v)}},

@@ -223,6 +223,29 @@ class FocusTest(unittest.TestCase):
         self.assertEqual(attacks({"weaker": ["POL"], "pace": nothing}), 0)
         self.assertGreaterEqual(attacks({"weaker": ["POL"], "pace": {mg.terrain(TARGET): [3.0, 20.0]}}), 3)  # too early to say
 
+    def test_the_weaker_side_breaks_off_an_attack_that_costs_far_more_than_it_takes(self):
+        q = next(q for q in ring(TARGET) if dry(q, TARGET))
+        def run(ours, his, state, fights=True):
+            doc = stand(fresh(), {q: 5})
+            doc["_ext"]["topology"]["enemy_pockets"] = [{"owner": "POL", "province_ids": [TARGET]}]   # cut off: worth an attack
+            doc["_ext"]["combat_reserves"] = {"1": {"attacker": [], "defender": []}}
+            us = [u["unit_id"] for u in doc["world"]["own_units"] if u["province_id"] == q][:4]
+            if fights:
+                doc["world"]["combats"] = [{"combat_id": 1, "province_id": TARGET, "attacker_unit_ids": us, "defender_unit_ids": [900001],
+                                            "casualties": {"our_org_loss": ours, "enemy_org_loss": his}}]
+            rows, _ = self.run_focus(doc, self.only(TARGET), state=state)
+            return [r["type"] for r in rows if r["unit_id"] in us and (r["type"] == "cancel" or r.get("target") == TARGET)]
+        weak = {"weaker": ["POL"], "far_weaker": ["POL"]}
+        self.assertNotIn("cancel", run(10.0, 0.0, dict(weak)))                  # too early to say
+        self.assertNotIn("cancel", run(40.0, 20.0, dict(weak)))                 # he pays as well
+        state = dict(weak)
+        self.assertIn("cancel", run(40.0, 2.0, state))
+        self.assertEqual(list(state["vain"]), [str(TARGET)])
+        self.assertNotIn("attack", run(0.0, 0.0, state, fights=False))          # and not again the next day
+        self.assertIn("attack", run(0.0, 0.0, dict(weak), fights=False))
+        run(40.0, 2.0, strong := {})
+        self.assertFalse(strong.get("vain"))                                    # the stronger side can afford it
+
     def test_the_weaker_side_waits_until_all_are_there(self):
         q = next(q for q in ring(TARGET) if dry(q, TARGET))
         held = set(BORDER)

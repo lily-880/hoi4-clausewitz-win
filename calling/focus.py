@@ -159,6 +159,8 @@ LONG_MARCH = 4                # a division the plan sends this many provinces aw
 POST_DAYS = 5.0               # a division called up waits next to the target for the others at most this long
 PACE_LIMITS = (0.3, 2.0)      # how far the measured pace may correct the estimate
 PACE_KNOWN = 60.0             # points of organisation PACE itself counts for next to those the battles of this campaign took
+VAIN_FROM, VAIN = 20.0, 0.25  # an attack that cost the weaker side so much organisation and took less than this part of it ...
+VAIN_DAYS = 10                # ... is broken off, and nobody attacks there for so long
 TOOTHLESS = 0.15              # who is weaker and took less than this part of what PACE said attacks no defended ground any more
 PACE_FADE = 0.99              # what they said fades with every beat: the season, supply and equipment change
 LAST_PUSH = 12.0              # this close to surrender nobody stays behind to guard ground we took
@@ -467,6 +469,15 @@ class _Field:
             return
         rows = (doc.get("_ext") or {}).get("enemy_border") or []
         self.held = held = {e["province_id"]: (e.get("controller") or {}).get("tag") for e in rows}
+        # in China four divisions attacked one that was cut off for 35 days: they lost 209 points of organisation and took 11
+        vain = state["vain"] = {p: until for p, until in (state.get("vain") or {}).items() if lasts({"until": until}, self.now)}
+        ours = {u["unit_id"] for u in w.get("own_units") or []}
+        for c in w.get("combats") or []:
+            lost = (c.get("casualties") or {}).get("our_org_loss") or 0
+            if (held.get(c.get("province_id")) in self.weaker and ours & set(c.get("attacker_unit_ids") or []) and self.now
+                    and lost >= VAIN_FROM and ((c.get("casualties") or {}).get("enemy_org_loss") or 0) < VAIN * lost):
+                vain[str(c["province_id"])] = (self.now + timedelta(days=VAIN_DAYS)).isoformat()
+        self.vain = {int(p) for p in vain}
         forts = {e["province_id"]: e.get("fort_level") or 0 for e in rows}
         units = {u["unit_id"]: u for u in w.get("own_units") or []}
         foes = {u["unit_id"]: u for u in w.get("visible_units") or []}
@@ -905,11 +916,12 @@ class _Field:
     def spare(self, b: _Battle) -> bool:
         """Is this an attack on an enemy so much stronger that we spare our divisions?"""
         tag = self.held.get(b.pid)
-        return b.d > 0 and (not b.trap or tag in self.far_weaker) and tag in self.weaker
+        return b.d > 0 and (not b.trap or tag in self.far_weaker or b.pid in self.vain) and tag in self.weaker
 
     def hopeless(self, b: _Battle) -> bool:
-        """Far weaker than he is we attack defended ground only where his divisions are cut off (staff.FAR_WEAKER_RATIO)."""
-        return b.d > 0 and self.held.get(b.pid) in self.far_weaker and b.pid not in self.pocket
+        """Far weaker than he is we attack defended ground only where his divisions are cut off (staff.FAR_WEAKER_RATIO), and
+        not where that has just cost us far more than him."""
+        return b.d > 0 and (b.pid in self.vain or self.held.get(b.pid) in self.far_weaker and b.pid not in self.pocket)
 
     def _call_up(self, b: _Battle, moves: int, taken: set, left: dict, take) -> tuple[list, float, float]:
         """Divisions that walk to a province next to b, the soonest there first (see reinforce);
