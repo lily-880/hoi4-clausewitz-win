@@ -88,9 +88,13 @@ class Expand(unittest.TestCase):
     def test_one_order_without_effect_does_not_stop_the_tick(self):
         no_route = {"ok": False, "stop": None, "clock_after": {"pause": 1}}
         self.assertFalse(lt._must_stop(no_route, 1))
-        self.assertTrue(lt._must_stop(no_route, lt.MAX_UNCONFIRMED))
-        self.assertTrue(lt._must_stop({**no_route, "clock_after": {"pause": 0}}, 1))
-        self.assertTrue(lt._must_stop({**no_route, "stop": "PROCESS_DIED_AFTER_POST"}, 1))
+        tick = {}
+        lt._note_stop(tick, lt._must_stop(no_route, lt.MAX_UNCONFIRMED))        # no more in this tick, but the campaign goes on
+        self.assertEqual(tick, {"stop": lt.WITHOUT_EFFECT})
+        for bad in ({"clock_after": {"pause": 0}}, {"stop": "PROCESS_DIED_AFTER_POST"}):
+            tick = {}
+            lt._note_stop(tick, lt._must_stop({**no_route, **bad}, 1))
+            self.assertEqual(list(tick), ["halted"])
 
     def test_an_order_shows_in_the_route_or_in_the_place(self):
         on_its_way, there, idle = {"path": [5, 7], "province_id": 3}, {"path": [], "province_id": 7}, {"path": [], "province_id": 3}

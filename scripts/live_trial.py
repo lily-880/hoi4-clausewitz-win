@@ -319,15 +319,23 @@ def _executor(kind):
 
 
 POST_SEEN_S = 1.5  # how long an order may take to show in the division after the Post
-MAX_UNCONFIRMED = 3  # orders of one tick the game may leave without effect before the tick stops
+MAX_UNCONFIRMED = 3  # orders of one tick the game may leave without effect before no more are given in it
+WITHOUT_EFFECT = "ORDERS_WITHOUT_EFFECT"
 
 
-def _must_stop(rep: dict, unconfirmed: int) -> bool:
-    """After a posted order without the expected effect. One division the game would not move
-    (rules run 4, 1939-08-18: a valid move to the next province, no route, twice again on retry)
-    is no reason to end the campaign; a dead process, a gate that did not open, a clock that runs
-    or several such orders in one tick are."""
-    return bool(rep.get("stop")) or (rep.get("clock_after") or {}).get("pause") != 1 or unconfirmed >= MAX_UNCONFIRMED
+def _must_stop(rep: dict, unconfirmed: int) -> str:
+    """After a posted order without the expected effect: why no more orders are given in this tick, or "". One division the
+    game would not move (rules run 4, 1939-08-18: a valid move to the next province, no route, twice again on retry) is no
+    reason; several are, but the game goes on and the next tick is tried (fifteenth game as Poland, 1939-09-16: three
+    divisions sent once more where they were going already ended the campaign). A dead process, a gate that did not open or
+    a clock that runs end the campaign."""
+    if rep.get("stop") or (rep.get("clock_after") or {}).get("pause") != 1:
+        return "ORDER_NOT_CONFIRMED_STOPPING_TICK"
+    return WITHOUT_EFFECT if unconfirmed >= MAX_UNCONFIRMED else ""
+
+
+def _note_stop(tick: dict, why: str) -> None:
+    tick["stop" if why == WITHOUT_EFFECT else "halted"] = why
 
 
 def shows(kind: str, dest: int | None, after: dict) -> bool:
@@ -752,14 +760,14 @@ def _feedback(output: dict, executed: list[dict]) -> dict:
     return {"last_orders": rows, "ticks_since_issue": 1}
 
 
-def begin_together(group: dict, order=run_order, unit=None) -> tuple[list[dict], bool]:
+def begin_together(group: dict, order=run_order, unit=None) -> tuple[list[dict], str]:
     """All of ours leave a battle and those of `attack` begin it anew (focus.begin_together): first every one stops,
     only then does the first one attack. The old battle ends with the last one that leaves it, while the clock stands;
-    who attacks before that joins it as a reserve. -> (reports, must the tick stop?)"""
+    who attacks before that joins it as a reserve. -> (reports, why the tick must stop, see _must_stop)"""
     unit = unit or (lambda u: Session(check_sha=False).unit(u) or {})
     done, unconfirmed = [], 0
 
-    def give(kind: str, u: int) -> bool:
+    def give(kind: str, u: int) -> str:
         nonlocal unconfirmed
         rep = order(kind, u, group["target"] if kind == "attack" else None, live=True, check_sha=False)
         done.append({"type": kind, "unit": u, "dest": group["target"], "ok": rep.get("ok"), "stop": rep.get("stop"),
@@ -768,15 +776,15 @@ def begin_together(group: dict, order=run_order, unit=None) -> tuple[list[dict],
                 "CLOCK_CHANGED_BEFORE_POST", "GATE_DID_NOT_OPEN", "PROCESS_DIED_AFTER_POST")):
             unconfirmed += 1
             return _must_stop(rep, unconfirmed)
-        return False
+        return ""
 
     for u in dict.fromkeys(group["stop"] + group["attack"]):
-        if unit(u).get("path") and give("cancel", u):
-            return done, True
+        if unit(u).get("path") and (why := give("cancel", u)):
+            return done, why
     for u in group["attack"]:
-        if give("attack", u):
-            return done, True
-    return done, False
+        if why := give("attack", u):
+            return done, why
+    return done, ""
 
 
 def cmd_tick(args):
@@ -852,7 +860,7 @@ def cmd_tick(args):
                 ledger({"type": order["type"], "order_seq": order["order_seq"],
                         "result": plan, "accepted": False, "error": plan})
                 continue
-            halted = False
+            halted = ""
             for kind, unit, dest in plan:
                 if kind in ("move", "attack", "retreat", "strategic_redeploy"):
                     # a division on a plan always has a route; the order needs it idle. Cancel
@@ -894,17 +902,17 @@ def cmd_tick(args):
                     halted = _must_stop(rep, unconfirmed)
                     break
             if halted:
-                tick["halted"] = "ORDER_NOT_CONFIRMED_STOPPING_TICK"
+                _note_stop(tick, halted)
                 break
     refused = []
     for group in doc.get("_together") or []:
-        if errors or tick.get("halted"):
+        if errors or tick.get("halted") or tick.get("stop"):
             break
         reports, halted = begin_together(group)
         executed += reports
         refused += [r for r in reports if r["type"] == "attack" and not r["ok"]]
         if halted:
-            tick["halted"] = "ORDER_NOT_CONFIRMED_STOPPING_TICK"
+            _note_stop(tick, halted)
     tick["executed"] = executed
     fb = _feedback(output, [e for e in executed if "order_seq" in e])
     fb["last_orders"] += [{"order_seq": 0, "type": "attack", "subject_ids": [r["unit"]], "accepted": False,
