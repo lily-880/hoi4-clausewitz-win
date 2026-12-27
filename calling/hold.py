@@ -96,8 +96,8 @@ LINES = ("line", "line2", "line3")  # so many armies of those in the line who us
 LINE_POINTS, LINE_KEEP = 22.0, 15.0  # at most so much at a time for each of them, and so much is left for the cities
 LINE_ODDS, LINE_LEAST = 0.6, 4.0  # his divisions for each point it costs, at least (4 on 3 of ours); not for less than so many points
 LINE_WEEK, LINE_PART = 21.0, 0.35  # strength each of his divisions costs a post in a week, and the part of his own that each of ours there may
-                    # lose of it: one of 225 bears three. With 1 or 2 against each of ours it lost 1 % a day, with 2 or 3 4 %, with 3
-                    # to 5 14 %, with more 36 %: used where he was strongest, it cost 11 divisions in four weeks (22nd game as Poland)
+                    # lose of it: one of 225 bears three. With 1 or 2 against each of ours it lost 5 a day, with 2 or 3 9, with 3 to
+                    # 5 15, with more 29: used where he was strongest, it cost 11 divisions in four weeks (22nd game as Poland)
 LINE_END, LINE_WORN, WEEK = 4.0, 0.5, 14  # ... and who has more than so many against him or less than so much of his strength left gets out; beats
 LOAD_N = 10         # ... which are chosen by the divisions that attack each of them, averaged over so many beats
 HALF_POINTS = 40.0  # ... and how much there has to be for SOON
